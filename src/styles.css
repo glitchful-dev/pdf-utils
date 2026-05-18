@@ -66,12 +66,15 @@ body {
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
   background: #f8fafc;
+  user-select: none;
 }
 
 .dropzone:hover,
-.dropzone.drag {
+.dropzone.drag,
+.dropzone:focus-visible {
   border-color: #2563eb;
   background: #eff6ff;
+  outline: none;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -80,14 +83,15 @@ body {
     border-color: #475569;
   }
   .dropzone:hover,
-  .dropzone.drag {
+  .dropzone.drag,
+  .dropzone:focus-visible {
     border-color: #60a5fa;
     background: #1e3a8a33;
   }
 }
 
-.dropzone input {
-  display: none;
+.dropzone-title {
+  font-size: 1rem;
 }
 
 .dropzone-hint {
