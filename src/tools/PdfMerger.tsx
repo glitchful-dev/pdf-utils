@@ -118,7 +118,7 @@ export function PdfMerger() {
 
       {error && <div className="error">{error}</div>}
 
-      <label
+      <div
         className={`dropzone${dragging ? ' drag' : ''}`}
         onDragOver={(e) => {
           e.preventDefault();
@@ -126,6 +126,15 @@ export function PdfMerger() {
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}
+        onClick={() => inputRef.current?.click()}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            inputRef.current?.click();
+          }
+        }}
       >
         <input
           ref={inputRef}
@@ -133,12 +142,13 @@ export function PdfMerger() {
           accept="application/pdf,.pdf"
           multiple
           onChange={onInputChange}
+          hidden
         />
-        <div>
-          <strong>Click to choose PDF files</strong> or drag & drop them here
+        <div className="dropzone-title">
+          <strong>Click to choose PDF files</strong> or drag &amp; drop them here
         </div>
         <div className="dropzone-hint">You can add more files at any time before merging.</div>
-      </label>
+      </div>
 
       <div className="stats" aria-live="polite">
         <div className="stat">
