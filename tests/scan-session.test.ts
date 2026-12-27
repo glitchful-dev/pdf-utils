@@ -63,9 +63,15 @@ describe('a scan', () => {
     const { session, settled, until, built } = setup();
     const id = session.add(picture());
     await settled();
-    session.setLook('bw', id);
-    await until(() => !session.get().file);
+    for (const change of [() => session.setLook('bw', id), () => session.rotate(id), () => session.setCorners(id, FULL), () => session.setPaper('a4')]) {
+      change();
+      expect(session.get().file).toBeNull();
+      await settled();
+    }
+    session.add(picture());
+    expect(session.get().file).toBeNull();
     await settled();
+    expect(built.at(-1)!.pages).toHaveLength(2);
     session.setName('Lease');
     expect(session.get().file).toBeNull();
     await until(() => session.get().file?.name === 'Lease.pdf');

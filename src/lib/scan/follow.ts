@@ -35,6 +35,7 @@ export class Follower {
   private stillSince = 0;
   private doubt: Quad | null = null;
   private last: Float32Array | null = null;
+  private unsure = 0;
 
   /** Call after taking a picture, so that the same page isn't taken again. */
   taken(print: Float32Array | undefined) {
@@ -68,7 +69,9 @@ export class Follower {
     }
     if (area(quad) < 0.12) return this.wait('closer');
     if (quad.filter((p) => p.x < 0.004 || p.y < 0.004 || p.x > 0.996 || p.y > 0.996).length >= 2) return this.wait('cut');
-    if (!sure) return this.wait('tap');
+    // One unsure look among sure ones is the camera finding its focus.
+    this.unsure = sure ? 0 : this.unsure + 1;
+    if (this.unsure > 1) return this.wait('tap');
 
     if (!this.anchor || farthest(this.anchor, quad) > STILL) {
       this.anchor = quad;

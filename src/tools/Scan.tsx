@@ -155,7 +155,9 @@ function Scanner({ session }: { session: Session }) {
                   ) : page.failed ? (
                     <Icon name="alert" />
                   ) : (
-                    <Spinner label="Straightening the page" />
+                    <span className="page-tile__sheet">
+                      <Spinner label="Straightening the page" />
+                    </span>
                   )
                 }
                 onOpen={() => setView({ at: 'page', id: page.id, from: 'pages' })}

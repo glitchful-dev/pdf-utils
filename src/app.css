@@ -410,6 +410,10 @@ html:has(.camera[open]) {
   gap: var(--ds-space-2);
   padding: var(--ds-space-4);
 }
+.editor__look {
+  flex: 0 1 16rem;
+  width: auto;
+}
 
 .corners {
   overflow: hidden;

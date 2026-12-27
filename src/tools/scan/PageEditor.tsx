@@ -125,7 +125,7 @@ export function PageEditor({ session, pages, id, onOpen, onRetake, onRemove, onC
             <IconButton size="lg" label="Remove page" onClick={() => onRemove(id)}>
               <Icon name="trash" />
             </IconButton>
-            <Select aria-label="Look of this page" value={page.look} options={LOOKS} onChange={(event) => session.setLook(event.target.value as Look, id)} />
+            <Select className="editor__look" aria-label="Look of this page" value={page.look} options={LOOKS} onChange={(event) => session.setLook(event.target.value as Look, id)} />
           </div>
         </>
       )}

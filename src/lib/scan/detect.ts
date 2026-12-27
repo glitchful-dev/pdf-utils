@@ -13,7 +13,7 @@ export type Model = (pixels: Uint8ClampedArray) => Promise<{ corners: Quad; scor
 
 export type Found = {
   quad: Quad;
-  /** Whether its sides lie on real edges. If not, it may well be right, but someone should look. */
+  /** Whether both looks agree and its sides lie on real edges. If not, it may be right, but someone should check. */
   sure: boolean;
 };
 
@@ -105,12 +105,15 @@ export async function findPage(picture: Raster, model: Model): Promise<Found | n
   let { quad } = found;
   if (!plausible(quad)) return null;
 
+  let agreed = false;
   const box = around(quad, picture);
   if (box.width > 32 && box.height > 32) {
     const closer = await lookAt(picture, box, model);
+    const apart = closer.score >= 0.5 && plausible(closer.quad) ? farthest(closer.quad, quad) / Math.sqrt(area(quad)) : 1;
+    agreed = apart < 0.05;
     // The closer look is sharper, unless it lost the page and found something on it instead.
-    if (closer.score >= 0.5 && plausible(closer.quad) && farthest(closer.quad, quad) < 0.12 * Math.sqrt(area(quad))) quad = closer.quad;
+    if (apart < 0.12) quad = closer.quad;
   }
   const exact = refine(picture, quad);
-  return { quad: toFractions(exact.quad, picture), sure: exact.support > 0.5 };
+  return { quad: toFractions(exact.quad, picture), sure: agreed && exact.support > 0.5 };
 }

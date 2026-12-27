@@ -65,6 +65,10 @@ const wanted = (page: Page) => JSON.stringify([page.quad, page.turns, page.look]
 /** Whether the finished page shows the latest corners, turn and look. */
 export const isCurrent = (page: Page) => page.sheet?.key === wanted(page);
 
+/** Everything the PDF shows. When this changes, a PDF made before is out of date. */
+const contents = ({ pages, paper, name }: ScanState) =>
+  JSON.stringify([pages.filter((page) => !page.failed).map((page) => [page.id, wanted(page)]), paper, name]);
+
 /** "Scan 2026-12-27", which sorts by date and says nothing else. */
 export const dateName = (now: Date) =>
   `Scan ${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -258,6 +262,7 @@ export class Session {
     const { unreadable } = { ...this.state, ...change };
     const unread = unreadable ? 0 : pages.filter((page) => !page.failed && page.text?.key !== shape(page)).length;
     this.state = { ...this.state, ...change, unread };
+    if (this.state.file && contents(this.state) !== this.built.pages) this.state.file = null;
     this.listeners.forEach((listener) => listener());
     if (change.pages || change.name !== undefined || change.look || change.paper) this.save();
   }
@@ -346,14 +351,13 @@ export class Session {
   private rebuild() {
     const { pages, paper, name } = this.state;
     const good = pages.filter((page) => !page.failed);
-    const waiting = !good.every(isCurrent);
-    const key = JSON.stringify([good.map((page) => [page.id, page.sheet?.key]), paper, name]);
+    const key = contents(this.state);
     const text = JSON.stringify(good.map((page) => page.text?.key === shape(page)));
     const build = ++this.builds;
-    if (!waiting && key === this.built.pages && text === this.built.text && this.state.file) return;
-    // Until its replacement is ready, a file that only lacks some text can still be shared.
-    if (waiting || !good.length || key !== this.built.pages) this.set({ file: null, problem: null });
-    if (waiting || !good.length) return;
+    // A file that only lacks some text stays, so that it can be shared until its replacement is ready.
+    if (this.state.file && text === this.built.text) return;
+    if (this.state.problem) this.set({ problem: null });
+    if (!good.length || !good.every(isCurrent)) return;
     void (async () => {
       await new Promise((go) => setTimeout(go, 120)); // Typing a name shouldn't build a file per letter.
       if (build !== this.builds) return;
