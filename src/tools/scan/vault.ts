@@ -1,0 +1,79 @@
+/*
+ * Keeps the current scan on this device, so that a phone that reloads the page in the middle of it loses
+ * nothing. Pictures live here and not in memory: fifty of them would be too much for a phone. They are
+ * stored as plain bytes because Safari has lost and mixed up stored blobs (WebKit bugs 331240, 333363).
+ */
+
+export interface Vault {
+  /** Whether what is put here is still there after a reload. */
+  readonly lasting: boolean;
+  put(key: string, bytes: ArrayBuffer): Promise<void>;
+  get(key: string): Promise<ArrayBuffer | undefined>;
+  drop(keys: string[]): Promise<void>;
+  keys(): Promise<string[]>;
+  saveNotes(notes: unknown): Promise<void>;
+  loadNotes(): Promise<unknown>;
+}
+
+const NOTES = 'current';
+
+const done = <T>(request: IDBRequest<T>) =>
+  new Promise<T>((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+
+const settled = (transaction: IDBTransaction) =>
+  new Promise<void>((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = transaction.onabort = () => reject(transaction.error);
+  });
+
+function onDevice(db: IDBDatabase): Vault {
+  const write = (store: string, work: (store: IDBObjectStore) => void) => {
+    const transaction = db.transaction(store, 'readwrite');
+    work(transaction.objectStore(store));
+    return settled(transaction);
+  };
+  const read = <T>(store: string, work: (store: IDBObjectStore) => IDBRequest<T>) => done(work(db.transaction(store).objectStore(store)));
+  return {
+    lasting: true,
+    put: (key, bytes) => write('files', (files) => files.put(bytes, key)),
+    get: (key) => read('files', (files) => files.get(key)),
+    drop: (keys) => write('files', (files) => keys.forEach((key) => files.delete(key))),
+    keys: () => read('files', (files) => files.getAllKeys()) as Promise<string[]>,
+    saveNotes: (notes) => write('notes', (store) => store.put(notes, NOTES)),
+    loadNotes: () => read('notes', (store) => store.get(NOTES)),
+  };
+}
+
+export function inMemory(): Vault {
+  const files = new Map<string, ArrayBuffer>();
+  let notes: unknown;
+  return {
+    lasting: false,
+    put: async (key, bytes) => void files.set(key, bytes),
+    get: async (key) => files.get(key),
+    drop: async (keys) => keys.forEach((key) => files.delete(key)),
+    keys: async () => [...files.keys()],
+    saveNotes: async (next) => void (notes = structuredClone(next)),
+    loadNotes: async () => notes,
+  };
+}
+
+/** Opens the store, or falls back to memory where the browser has none, as in some private windows. */
+export async function openVault(): Promise<Vault> {
+  try {
+    const request = indexedDB.open('scan', 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('files');
+      request.result.createObjectStore('notes');
+    };
+    const db = await done(request);
+    db.onversionchange = () => db.close();
+    return onDevice(db);
+  } catch (error) {
+    console.warn('Scans are not kept:', error);
+    return inMemory();
+  }
+}

@@ -1,0 +1,190 @@
+import { describe, expect, it, vi } from 'vitest';
+import { FULL, type Quad } from '../src/lib/scan/geometry';
+import { dateName, fileName, Session, type BuildPage, type Helpers } from '../src/tools/scan/session';
+import { inMemory } from '../src/tools/scan/vault';
+
+const quad: Quad = [{ x: 0.1, y: 0.1 }, { x: 0.9, y: 0.1 }, { x: 0.9, y: 0.9 }, { x: 0.1, y: 0.9 }];
+const bytes = (n: number) => new Uint8Array(n).buffer as ArrayBuffer;
+const text = (word: string) => ({ width: 100, lines: [{ words: [{ text: word, x0: 0, x1: 9 }], baseline: [{ x: 0, y: 9 }, { x: 9, y: 9 }] as [never, never], height: 9 }] });
+const picture = () => new Blob(['x']);
+
+function setup(over: Partial<Helpers> = {}) {
+  const built: { pages: BuildPage[]; title: string }[] = [];
+  const helpers: Helpers = {
+    vault: inMemory(),
+    take: vi.fn(async () => ({ photo: { bytes: bytes(10), type: 'image/jpeg', width: 300, height: 400 }, quad })),
+    find: vi.fn(async () => quad),
+    finish: vi.fn(async (_id, _photo, _finish, legible) => ({
+      sheet: { kind: 'jpeg' as const, bytes: bytes(5), width: 100, height: 141 },
+      thumb: bytes(1),
+      legible: legible ? bytes(2) : undefined,
+    })),
+    read: vi.fn(async () => ({ text: text('word'), turns: 0 })),
+    build: vi.fn(async (pages, { title }) => {
+      built.push({ pages, title });
+      return new Uint8Array([pages.length]);
+    }),
+    now: () => new Date(2026, 11, 27, 14, 20),
+    ...over,
+  };
+  const session = new Session(helpers);
+  const until = (test: () => boolean) => vi.waitFor(() => expect(test()).toBe(true), { interval: 5, timeout: 2000 });
+  const settled = () => until(() => !!session.get().file && !session.get().unread && !!built.at(-1)?.pages.every((p) => p.text));
+  return { session, helpers, built, until, settled };
+}
+
+describe('a scan', () => {
+  it('has its PDF ready, with text, before anyone asks', async () => {
+    const { session, built, settled } = setup();
+    session.add(picture());
+    session.add(picture());
+    await settled();
+    expect(built.at(-1)).toMatchObject({ title: 'Scan 2026-12-27', pages: [{ text: { lines: [{}] } }, {}] });
+    expect(session.get().file?.name).toBe('Scan 2026-12-27.pdf');
+  });
+
+  it('can be shared while text is still being read', async () => {
+    let finishReading = () => {};
+    const { session, until, built, settled } = setup({
+      read: () => new Promise((go) => (finishReading = () => go({ text: text('late'), turns: 0 }))),
+    });
+    session.add(picture());
+    await until(() => !!session.get().file);
+    expect(session.get().unread).toBe(1);
+    expect(built.at(-1)!.pages[0].text).toBeUndefined();
+    finishReading();
+    await until(() => !session.get().unread);
+    expect(session.get().file).not.toBeNull();
+    await settled();
+    expect(built).toHaveLength(2);
+  });
+
+  it('never offers a file that is not these pages', async () => {
+    const { session, settled, until, built } = setup();
+    const id = session.add(picture());
+    await settled();
+    session.setLook('bw', id);
+    await until(() => !session.get().file);
+    await settled();
+    session.setName('Lease');
+    expect(session.get().file).toBeNull();
+    await until(() => session.get().file?.name === 'Lease.pdf');
+    expect(built.at(-1)!.title).toBe('Lease');
+  });
+
+  it('reads text again only when the picture changes, not its look', async () => {
+    const { session, helpers, settled } = setup();
+    const id = session.add(picture());
+    await settled();
+    session.setLook('gray');
+    await settled();
+    expect(helpers.read).toHaveBeenCalledTimes(1);
+    session.rotate(id);
+    await settled();
+    expect(helpers.read).toHaveBeenCalledTimes(2);
+    expect(helpers.finish).toHaveBeenLastCalledWith(id, expect.anything(), { quad, turns: 1, look: 'gray' }, true);
+  });
+
+  it('turns a sideways page upright by its text, once, and never against the person', async () => {
+    const { session, settled, helpers } = setup({ read: vi.fn(async () => ({ text: text('x'), turns: 1 })) });
+    session.add(picture());
+    await settled();
+    expect(session.get().pages[0].turns).toBe(1);
+    session.rotate(session.get().pages[0].id, -1);
+    await settled();
+    expect(session.get().pages[0].turns).toBe(0);
+    expect(helpers.read).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses the whole photo when no page is found', async () => {
+    const { session, settled } = setup({ take: async () => ({ photo: { bytes: bytes(1), type: 'image/jpeg', width: 3, height: 4 }, quad: null }) });
+    session.add(picture());
+    await settled();
+    expect(session.get().pages[0]).toMatchObject({ quad: FULL, found: null });
+  });
+
+  it('puts removed pages back where they were', async () => {
+    const { session, settled } = setup();
+    const ids = [1, 2, 3].map(() => session.add(picture()));
+    await settled();
+    const undo = session.remove([ids[1]]);
+    expect(session.get().pages.map((p) => p.id)).toEqual([ids[0], ids[2]]);
+    undo();
+    expect(session.get().pages.map((p) => p.id)).toEqual(ids);
+    await settled();
+    session.setName('Lease');
+    const undoAll = session.remove();
+    expect(session.get()).toMatchObject({ pages: [], name: 'Scan 2026-12-27', file: null });
+    undoAll();
+    expect(session.get()).toMatchObject({ name: 'Lease', pages: [{}, {}, {}] });
+  });
+
+  it('replaces a page in its place and keeps its look', async () => {
+    const { session, settled } = setup();
+    const ids = [1, 2].map(() => session.add(picture()));
+    session.setLook('bw', ids[0]);
+    const again = session.add(picture(), ids[0]);
+    await settled();
+    expect(session.get().pages.map((p) => [p.id, p.look])).toEqual([[again, 'bw'], [ids[1], 'color']]);
+  });
+
+  it('comes back after a reload, without what was removed', async () => {
+    const vault = inMemory();
+    const first = setup({ vault });
+    const ids = [1, 2, 3].map(() => first.session.add(picture()));
+    await first.settled();
+    first.session.remove([ids[0]]);
+    first.session.move(ids[2], 0);
+    first.session.setName('Lease');
+    await first.settled();
+
+    const second = setup({ vault });
+    await second.session.restore();
+    expect(second.session.get()).toMatchObject({ ready: true, name: 'Lease', pages: [{ id: ids[2] }, { id: ids[1] }] });
+    await second.settled();
+    expect(second.helpers.finish).not.toHaveBeenCalled();
+    expect((await vault.keys()).some((key) => key.startsWith(ids[0]))).toBe(false);
+  });
+
+  it('finishes pages that were only photographed when the phone reloaded', async () => {
+    const vault = inMemory();
+    const first = setup({ vault, finish: () => new Promise(() => {}) });
+    first.session.add(picture());
+    await first.until(() => !!first.session.get().pages[0].photo);
+    await vi.waitFor(async () => expect(((await vault.loadNotes()) as { pages: { photo?: unknown }[] }).pages[0].photo).toBeTruthy());
+    const second = setup({ vault });
+    await second.session.restore();
+    await second.settled();
+    expect(second.session.get().pages).toHaveLength(1);
+  });
+
+  it('keeps the other pages when one fails', async () => {
+    let n = 0;
+    const base = setup();
+    const { session, until, built } = setup({
+      take: async (...args) => {
+        if (n++ === 0) throw new Error('broken');
+        return base.helpers.take(...args);
+      },
+    });
+    session.add(picture());
+    session.add(picture());
+    await until(() => !!session.get().file);
+    expect(session.get().pages[0].failed).toBe('broken');
+    expect(built.at(-1)!.pages).toHaveLength(1);
+  });
+
+  it('works without text recognition', async () => {
+    const { session, until } = setup({ read: async () => Promise.reject(new Error('offline')) });
+    session.add(picture());
+    await until(() => session.get().unreadable && !!session.get().file);
+    expect(session.get().unread).toBe(0);
+  });
+});
+
+it('names files so that every system takes them', () => {
+  expect(dateName(new Date(2026, 0, 5))).toBe('Scan 2026-01-05');
+  expect(fileName('Nájem 2026/27: "byt"')).toBe('Nájem 2026 27 byt.pdf');
+  expect(fileName('  ')).toBe('Scan.pdf');
+  expect(fileName('..hidden')).toBe('hidden.pdf');
+});

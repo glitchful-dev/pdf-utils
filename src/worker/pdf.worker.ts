@@ -3,7 +3,10 @@ import { PdfError, type PdfErrorCode } from '../lib/errors';
 import { partName } from '../lib/format';
 import { imagesToPdf, type ImageOptions } from '../lib/images';
 import { inspectPdf, type PdfInfo } from '../lib/open';
+import { scansToPdf, type ScanPage, type ScanPdfOptions } from '../lib/scan/pdf';
+import type { PageText } from '../lib/scan/text';
 import { addPassword, arrangePages, mergePdfs, removePassword, splitPages, type PageEdit } from '../lib/pdf';
+import type { Sheet } from './scan.worker';
 
 /** A file picked by the person. It is read here, off the main thread, so that the page stays responsive. */
 export type Picked = { file: File; password?: string };
@@ -14,6 +17,7 @@ export type Job =
   | { op: 'arrange'; input: Picked; pages: PageEdit[] }
   | { op: 'split'; input: Picked; pages: PageEdit[]; size: number; name: string }
   | { op: 'images'; files: File[]; options: ImageOptions }
+  | { op: 'scans'; pages: { sheet: Sheet; text?: PageText }[]; options: ScanPdfOptions }
   | { op: 'add-password'; input: Picked; newPassword: string }
   | { op: 'remove-password'; input: Picked };
 
@@ -54,6 +58,11 @@ async function decode(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+const toScanPage = ({ sheet: { kind, bytes, width, height }, text }: { sheet: Sheet; text?: PageText }): ScanPage => ({
+  image: { width, height, [kind]: new Uint8Array(bytes) } as ScanPage['image'],
+  text,
+});
+
 async function run(job: Job): Promise<PdfInfo | Uint8Array> {
   switch (job.op) {
     case 'inspect':
@@ -71,6 +80,8 @@ async function run(job: Job): Promise<PdfInfo | Uint8Array> {
       const images = await Promise.all(job.files.map(async (file) => ({ name: file.name, bytes: await readFile(file) })));
       return imagesToPdf(images, job.options, decode, onProgress);
     }
+    case 'scans':
+      return scansToPdf(job.pages.map(toScanPage), job.options, onProgress);
     case 'add-password':
       return addPassword(await read(job.input), job.newPassword);
     case 'remove-password':
