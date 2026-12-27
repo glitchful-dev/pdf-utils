@@ -99,7 +99,7 @@ describe('a scan', () => {
     expect(session.get().pages[0].turns).toBe(1);
     session.rotate(session.get().pages[0].id, -1);
     await settled();
-    expect(session.get().pages[0].turns).toBe(0);
+    expect(session.get().pages[0]).toMatchObject({ turns: 0, text: { turns: 1, lines: [{}] } });
     expect(helpers.read).toHaveBeenCalledTimes(3);
   });
 
@@ -149,6 +149,22 @@ describe('a scan', () => {
     expect(session.get().notice).toMatch(/left as it was/);
     await settled();
     expect(session.get().file).not.toBeNull();
+  });
+
+  it('comes back with the old page if the phone reloads before the new photo is stored', async () => {
+    const vault = inMemory();
+    let stuck = false;
+    const base = setup();
+    const first = setup({ vault, take: (...args) => (stuck ? new Promise(() => {}) : base.helpers.take(...args)) });
+    const id = first.session.add(picture());
+    await first.settled();
+    stuck = true;
+    first.session.add(picture(), id);
+    await new Promise((go) => setTimeout(go, 50));
+    const second = setup({ vault });
+    await second.session.restore();
+    expect(second.session.get().pages.map((p) => p.id)).toEqual([id]);
+    await second.settled();
   });
 
   it('can undo taking a page again', async () => {

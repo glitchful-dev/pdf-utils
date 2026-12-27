@@ -26,7 +26,9 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
   const [searching, setSearching] = useState<'idle' | 'busy' | 'nothing'>('idle');
   const grab = useRef<{ from: Point; quad: Quad } | null>(null);
 
-  const { id, turns } = page;
+  const { id } = page;
+  // As it was when this opened. Reading the text may turn the page meanwhile, which must not move it under a finger.
+  const [turns] = useState(page.turns);
   useEffect(() => rescueFocus(() => stage.current), []);
   useEffect(() => {
     let gone = false;

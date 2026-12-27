@@ -24,11 +24,13 @@ const n = (value: number) => String(+value.toFixed(3));
 const hex = (code: number) => code.toString(16).padStart(4, '0');
 
 /**
- * The font of the invisible text: every letter is a blank half as wide as it is tall. What a letter
- * means is in its character map, so any language works without carrying a real font around.
+ * The font of the invisible text: every letter is a blank half as wide as it is tall. What a letter means is
+ * in its character map, so any language works without carrying a real font around. The blank has an outline
+ * without any area, because Chrome's viewer skips a letter that has none when it stands alone, and "v Praze"
+ * would become "Praze".
  */
 const BLANK_FONT =
-  'AAEAAAAJAIAAAwAQY21hcAAMAHMAAAEgAAAANGdseWYAAAAAAAABXAAAAAFoZWFkXxZA4AAAAJwAAAA2aGhlYQPpAfYAAADUAAAAJGhtdHgB9AAAAAABGAAAAAZsb2NhAAAAAAAAAVQAAAAGbWF4cAADAAIAAAD4AAAAIG5hbWUCsQ6SAAABYAAAAEJwb3N0AAMAAAAAAaQAAAAgAAEAAAABAAAlgC1CXw889QADA+gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAIAAAAAAAAAAQAAA+gAAAAAAfQAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAQAAAAIAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAH0AAAAAAAAAAAAAgAAAAMAAAAUAAMAAQAAABQABAAgAAAABAAEAAEAAAAg//8AAAAg////4QABAAAAAAAAAAAAAAAAAAAAAAAAAAMAKgADAAEECQABAAoAAAADAAEECQACAA4ACgADAAEECQAGAAoAAABCAGwAYQBuAGsAUgBlAGcAdQBsAGEAcgAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+  'AAEAAAAJAIAAAwAQY21hcAAMAHMAAAEgAAAANGdseWYK1CX9AAABXAAAABhoZWFkYQpEyAAAAJwAAAA2aGhlYQXdAfYAAADUAAAAJGhtdHgB9AAAAAABGAAAAAZsb2NhAAwAAAAAAVQAAAAGbWF4cAAEAAUAAAD4AAAAIG5hbWUCsQ6SAAABdAAAAEJwb3N0AAMAAAAAAbgAAAAgAAEAAAABAAAH7dkzXw889QADA+gAAAAAAAAAAAAAAAAAAAAAAAAAAAH0A+gAAAADAAIAAAAAAAAAAQAAA+gAAAAAAfQAAAAAAfQAAQAAAAAAAAAAAAAAAAAAAAEAAQAAAAIAAwABAAAAAAACAAAAAAAAAAAAAAAAAAAAAAH0AAAAAAAAAAAAAgAAAAMAAAAUAAMAAQAAABQABAAgAAAABAAEAAEAAAAg//8AAAAg////4QABAAAAAAAAAAAADAAAAAEAAAAAAfQD6AACAAAxAQMB9PoD6P4MAAAAAwAqAAMAAQQJAAEACgAAAAMAAQQJAAIADgAKAAMAAQQJAAYACgAAAEIAbABhAG4AawBSAGUAZwB1AGwAYQByAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
 
 class InvisibleFont {
   readonly ref: PDFRef;
@@ -125,13 +127,18 @@ function textLayer(lines: Line[], font: InvisibleFont, toPoints: (p: Point) => P
     const slope = to.x === from.x ? 0 : (to.y - from.y) / (to.x - from.x);
     const size = Math.max(1, height * scale);
     out.push(`/T ${n(size)} Tf`);
-    for (const { text, x0, x1 } of words) {
-      if (!text) continue;
-      const at = toPoints({ x: x0, y: from.y + slope * ((x0 + x1) / 2 - from.x) });
+    const show = (text: string, width: number) => {
       const natural = [...text].length * 0.5 * size;
-      // The space belongs to the word: Chrome's viewer drops a blank letter that stands alone, and "v Praze" becomes "Praze".
-      out.push(`1 0 0 1 ${n(at.x)} ${n(at.y)} Tm ${n(Math.max(1, (100 * (x1 - x0) * scale) / natural))} Tz ${font.encode(`${text} `)} Tj`);
-    }
+      out.push(`${n(Math.max(1, (100 * width * scale) / natural))} Tz ${font.encode(text)} Tj`);
+    };
+    words.forEach(({ text, x0, x1 }, i) => {
+      if (!text) return;
+      const at = toPoints({ x: x0, y: from.y + slope * ((x0 + x1) / 2 - from.x) });
+      out.push(`1 0 0 1 ${n(at.x)} ${n(at.y)} Tm`);
+      show(text, x1 - x0);
+      // The space fills the gap exactly; readers tell words apart by where letters are.
+      if (i < words.length - 1) show(' ', words[i + 1].x0 - x1);
+    });
   }
   out.push('ET');
   return out.join('\n');
@@ -162,9 +169,13 @@ export async function scansToPdf(pages: ScanPage[], { paper, title }: ScanPdfOpt
     const content = [`q ${n(w)} 0 0 ${n(h)} ${n(x)} ${n(y)} cm /Page Do Q`];
 
     if (text?.lines.length) {
-      const scale = w / text.width;
       page.node.setFontDictionary(PDFName.of('T'), font.ref);
-      content.push(textLayer(text.lines, font, (p) => ({ x: x + p.x * scale, y: y + h - p.y * scale }), scale));
+      // Text that was read from the page the other way round is laid the way it was read, and turned with it.
+      const turns = text.turns ?? 0;
+      const [across, tall] = turns % 2 ? [h, w] : [w, h];
+      const scale = across / text.width;
+      const back = [[1, 0, 0, 1, x, y], [0, 1, -1, 0, x + w, y], [-1, 0, 0, -1, x + w, y + h], [0, -1, 1, 0, x, y + h]][turns];
+      content.push(`q ${back.map(n).join(' ')} cm`, textLayer(text.lines, font, (p) => ({ x: p.x * scale, y: tall - p.y * scale }), scale), 'Q');
     }
     page.node.addContentStream(context.register(context.flateStream(content.join('\n'))));
   }

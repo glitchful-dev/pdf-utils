@@ -1,4 +1,4 @@
-import { PDFDocument } from '@cantoo/pdf-lib';
+import { decodePDFRawStream, PDFDocument, PDFRawStream } from '@cantoo/pdf-lib';
 import { zlibSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { scansToPdf, type ScanPage } from '../src/lib/scan/pdf';
@@ -38,10 +38,30 @@ describe('scans to PDF', () => {
     expect(text).toEqual([expect.stringMatching(/^Příliš žluťoučký kůň ?úpěl ďábelské ódy$/), 'Total € 1,250.00']);
   });
 
-  it('keeps every blank letter in a string with its neighbour, or Chrome loses words like "v" and "3"', async () => {
-    const written = await dump(await scansToPdf([blank(1000, 1414, [line(200, 'v', 'Praze', '3')])], options));
-    const strings = [...written.matchAll(/<([0-9a-f]+)> Tj/g)].map((match) => match[1].length / 4);
-    expect(strings).toEqual([2, 6, 2]);
+  it('gives its blank letter an outline, or Chrome loses words like "v" and "3"', async () => {
+    const doc = await PDFDocument.load(await scansToPdf([blank(1000, 1414, [line(200, 'v', 'Praze', '3')])], options));
+    const streams = doc.context.enumerateIndirectObjects().flatMap(([, object]) => (object instanceof PDFRawStream ? [decodePDFRawStream(object).decode()] : []));
+    const font = streams.find((bytes) => bytes[0] === 0 && bytes[1] === 1 && bytes[2] === 0)!;
+    const view = new DataView(font.buffer, font.byteOffset, font.byteLength);
+    const tables = new Map(Array.from({ length: view.getUint16(4) }, (_, i) => [String.fromCharCode(...font.subarray(12 + i * 16, 16 + i * 16)), view.getUint32(20 + i * 16)]));
+    const loca = tables.get('loca')!;
+    expect(view.getUint16(loca + 4)).toBeGreaterThan(view.getUint16(loca + 2));
+  });
+
+  it('turns text with a page that was turned after reading', async () => {
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    // Where the page's top left, as it was read, is on the sheet: turning the sheet right by that many quarters puts it back.
+    const corner = [['left', 'top'], ['left', 'bottom'], ['right', 'bottom'], ['right', 'top']];
+    for (const turns of [0, 1, 2, 3]) {
+      const sheet = turns % 2 ? blank(1414, 1000) : blank(1000, 1414);
+      const page = { ...sheet, text: { width: 1000, turns, lines: [{ baseline: [{ x: 50, y: 60 }, { x: 150, y: 60 }] as Line['baseline'], height: 30, words: [{ text: 'corner', x0: 50, x1: 150 }] }] } };
+      const first = await (await getDocument({ data: await scansToPdf([page], options), verbosity: 0 }).promise).getPage(1);
+      const [, , width, height] = first.view;
+      const [item] = (await first.getTextContent()).items;
+      const [a, b, , , x, y] = 'transform' in item ? item.transform : [];
+      expect([x < width / 2 ? 'left' : 'right', y > height / 2 ? 'top' : 'bottom']).toEqual(corner[turns]);
+      expect(Math.round(Math.atan2(b, a) / (Math.PI / 2) + 4) % 4).toBe(turns);
+    }
   });
 
   it('lays each word over its picture', async () => {

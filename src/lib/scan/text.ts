@@ -4,8 +4,8 @@ import type { Point } from './geometry';
 export type Word = { text: string; x0: number; x1: number };
 export type Line = { words: Word[]; baseline: [Point, Point]; height: number };
 
-/** Text read from a picture of the page, in pixels of that picture. */
-export type PageText = { width: number; lines: Line[] };
+/** Text read from a picture of the page, in pixels of that picture. It may have been turned to the right for reading. */
+export type PageText = { width: number; lines: Line[]; turns?: number };
 
 type Box = { x0: number; y0: number; x1: number; y1: number };
 

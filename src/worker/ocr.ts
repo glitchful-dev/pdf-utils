@@ -11,7 +11,11 @@ const LANGUAGES = ['ces', 'eng'];
 /** The engine keeps a few hundred megabytes; a phone wants them back once the pages are read. */
 const IDLE = 45_000;
 
+/** An engine that fails to start can't be closed, so don't start one for every page while the device is offline. */
+const PAUSE = 5000;
+
 let engine: Promise<Tesseract> | null = null;
+let failedAt = -Infinity;
 let idle: ReturnType<typeof setTimeout> | undefined;
 let queue: Promise<unknown> = Promise.resolve();
 
@@ -39,6 +43,7 @@ export type Reading = { text: PageText; turns: number };
 
 async function read(picture: Blob): Promise<Reading> {
   clearTimeout(idle);
+  if (!engine && performance.now() - failedAt < PAUSE) throw new Error('Text recognition could not start a moment ago.');
   try {
     engine ??= start();
     const worker = await engine;
@@ -61,7 +66,8 @@ async function read(picture: Blob): Promise<Reading> {
     }
     return best.score >= 70 && best.score > upright.score + 20 ? best : upright;
   } catch (error) {
-    release(); // Offline, say, or out of memory. The next page starts afresh.
+    release(); // Offline, say, or out of memory. A later page starts afresh.
+    failedAt = performance.now();
     throw error;
   } finally {
     clearTimeout(idle);

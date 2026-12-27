@@ -57,10 +57,6 @@ export function PageEditor({ session, pages, id, onOpen, onRetake, onRemove, onC
   };
 
   if (!page) return null;
-  const adjust = () => {
-    session.settle(id); // Reading its text must not turn the page under someone's fingers.
-    setCornering(true);
-  };
   const adjusted = () => {
     setCornering(false);
     rescueFocus(() => dialog.current?.querySelector<HTMLElement>('.editor__tools button'));
@@ -149,7 +145,7 @@ export function PageEditor({ session, pages, id, onOpen, onRetake, onRemove, onC
             {stale && <Spinner size="lg" label="Straightening the page" />}
           </div>
           <div className="editor__tools">
-            <Button size="lg" variant="ghost" leading={<CornersIcon />} aria-label="Adjust corners" disabled={!page.photo} onClick={adjust}>
+            <Button size="lg" variant="ghost" leading={<CornersIcon />} aria-label="Adjust corners" disabled={!page.photo} onClick={() => setCornering(true)}>
               Corners
             </Button>
             <Button size="lg" variant="ghost" leading={<RotateRightIcon />} disabled={!page.photo} onClick={() => session.rotate(id)}>

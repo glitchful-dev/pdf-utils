@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, dismissToast, Dropzone, Field, Icon, Input, Select, Spinner, Tile, TileGrid, toast } from '@glitchful-dev/ds-ui';
+import { Alert, Badge, Button, dismissToast, Dropzone, Field, Icon, Input, Select, Spinner, Tile, TileGrid, toast, toastStore } from '@glitchful-dev/ds-ui';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
 import type { Look } from '../lib/scan/clean';
 import type { Paper } from '../lib/scan/pdf';
@@ -56,6 +56,7 @@ type Outcome = { tone: 'success' | 'danger'; title: string; text: string };
 
 /** How long a removed page can be brought back. It is private too, so it doesn't stay on the device for longer. */
 const REGRET = 60_000;
+const UNDO = 'scan-undo';
 let emptying: ReturnType<typeof setTimeout> | undefined;
 
 function Scanner({ session, active }: { session: Session; active: boolean }) {
@@ -123,19 +124,26 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
     setView({ at: 'camera' });
   };
 
-  /** One Undo at a time, for the latest thing taken away. */
-  const offerUndo = (title: string, onClick: () => void) => {
-    const id = toast({ id: 'scan-undo', title, duration: REGRET, action: { label: 'Undo', onClick } });
-    const empty = () => {
-      clearTimeout(emptying);
-      window.removeEventListener('pagehide', empty);
-      dismissToast(id);
-      session.emptyTrash();
-    };
+  /** One message for everything taken away lately. Its Undo goes back step by step, or pages would end up out of order. */
+  const undos = useRef<(() => void)[]>([]);
+  const offerUndo = (title: string, undo: () => void) => {
+    if (!toastStore.getToasts().some((each) => each.id === UNDO)) undos.current = [];
+    undos.current.push(undo);
+    const goBack = () => undos.current.splice(0).reverse().forEach((each) => each());
+    toast({ id: UNDO, title, duration: REGRET, action: { label: undos.current.length > 1 ? 'Undo all' : 'Undo', onClick: goBack } });
     clearTimeout(emptying);
-    emptying = setTimeout(empty, REGRET);
-    window.addEventListener('pagehide', empty);
+    emptying = setTimeout(emptyTrash, REGRET);
   };
+  const emptyTrash = useCallback(() => {
+    clearTimeout(emptying);
+    dismissToast(UNDO);
+    session.emptyTrash();
+  }, [session]);
+  // Nobody can undo anything in a page that is closed.
+  useEffect(() => {
+    window.addEventListener('pagehide', emptyTrash);
+    return () => window.removeEventListener('pagehide', emptyTrash);
+  }, [emptyTrash]);
   const offerRetake = (old: string, taken: string) => offerUndo(`Took page ${pages.findIndex((page) => page.id === old) + 1} again`, () => session.bringBack(old, taken));
   const remove = (ids?: string[]) => {
     const undo = session.remove(ids);

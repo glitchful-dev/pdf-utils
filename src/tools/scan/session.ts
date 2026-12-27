@@ -99,6 +99,8 @@ export class Session {
   private building: AbortController | null = null;
   private built = { pages: '', text: '' };
   private removed = new Map<string, Page>();
+  /** Pages being taken again, by the id of the new one, until its photo is safe. */
+  private replaced = new Map<string, Page>();
   private last = 0;
 
   constructor(private readonly helpers: Helpers) {
@@ -165,7 +167,10 @@ export class Session {
     const id = `p${Date.now().toString(36)}${(++this.last).toString(36)}`;
     const old = replace === undefined ? undefined : this.page(replace);
     const page: Page = { id, quad: FULL, found: null, turns: 0, settled: false, look: old?.look ?? this.state.look };
-    if (old) this.swap(old.id, page);
+    if (old) {
+      this.replaced.set(id, this.replaced.get(old.id) ?? old);
+      this.swap(old.id, page);
+    }
     else this.set({ pages: [...this.state.pages, page], notice: null });
     this.rebuild();
     // Ahead of all other work: until it is put away, a photo takes up fifty megabytes.
@@ -176,11 +181,13 @@ export class Session {
         const { bytes, ...note } = photo;
         await this.keep(`${id}/photo`, bytes);
         if (!this.page(id) && !this.removed.has(id)) return void (await this.helpers.vault.drop([`${id}/photo`]));
+        this.replaced.delete(id);
         this.change(id, { photo: note, quad: quad ?? FULL, found: quad });
         this.work(id);
       } catch (error) {
-        const before = old && this.removed.get(old.id);
-        if (before && this.page(id)) {
+        const before = this.replaced.get(id);
+        this.replaced.delete(id);
+        if (before?.photo && this.page(id)) {
           this.removed.delete(before.id);
           this.set({
             pages: this.state.pages.map((each) => (each.id === id ? before : each)),
@@ -225,9 +232,9 @@ export class Session {
     });
   }
 
-  /** From now on only the person turns this page: they are working on it. */
-  settle(id: string) {
-    this.change(id, { settled: true });
+  /** Finishes what could not be finished before, such as text that was scanned without a connection. */
+  catchUp() {
+    this.state.pages.forEach((page) => this.work(page.id));
   }
 
   dismissNotice() {
@@ -293,8 +300,10 @@ export class Session {
 
   /** Lets go of removed pages for good, once they can no longer be brought back. */
   emptyTrash() {
-    const gone = [...this.removed.values()];
-    this.removed.clear();
+    // Except a page that is being taken again: it is needed until its new photo is safe.
+    const needed = new Set([...this.replaced.values()].map((page) => page.id));
+    const gone = [...this.removed.values()].filter((page) => !needed.has(page.id));
+    gone.forEach((page) => this.removed.delete(page.id));
     this.forget(gone);
   }
 
@@ -376,7 +385,8 @@ export class Session {
       }
       try {
         const photo = await this.photo(id);
-        if (photo) await this.finish(id, photo);
+        if (!photo) throw new Error('The photo of this page is gone. Take it again.');
+        await this.finish(id, photo);
       } catch (error) {
         this.fail(id, error);
       }
@@ -412,12 +422,11 @@ export class Session {
         this.work(id);
         return;
       }
-      // On a page someone turned, text that runs another way would end up in the wrong places.
-      this.change(id, { text: turns ? { width: 1, lines: [], key } : { ...text, key } });
+      this.change(id, { text: { ...text, turns, key } });
       if (this.state.unreadable) {
         // It works again, so catch up on the pages that missed out.
         this.set({ unreadable: false });
-        this.state.pages.forEach((each) => this.work(each.id));
+        this.catchUp();
       }
     } catch (error) {
       if (this.aside) return;
@@ -496,7 +505,8 @@ export class Session {
       this.saveAgain = false;
       if (this.aside) return;
       const { name, look, paper } = this.state;
-      const pages = this.state.pages.map(({ thumb: _, ...page }) => page);
+      // Until a new photo is stored, the page it replaces is the one to come back to.
+      const pages = this.state.pages.map((page) => ({ ...(this.replaced.get(page.id) ?? page), thumb: undefined }));
       await this.helpers.vault.saveNotes({ version: 1, pages, name, look, paper } satisfies Notes);
     }).catch((error) => console.warn('Not saved:', error));
   }

@@ -56,6 +56,7 @@ export const currentSession = () =>
     for (const loading of [eyes.run({ op: 'warm', toBuild: false }), worker.run({ op: 'warm', toBuild: true }), prepareReading()]) {
       loading.catch((error) => console.warn('Not loaded yet:', error));
     }
+    window.addEventListener('online', () => session.catchUp());
     await session.restore();
     return session;
   })());

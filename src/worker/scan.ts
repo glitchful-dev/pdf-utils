@@ -7,6 +7,8 @@ export class ScanWorker {
   private worker: Worker | null = null;
   private waiting = new Map<number, { resolve: (value: never) => void; reject: (reason: Error) => void }>();
   private n = 0;
+  /** Whether this worker ever ran. If not, it could not be loaded. */
+  private answered = false;
 
   run<J extends ScanJob>(job: J, transfer: Transferable[] = []): Promise<ScanResult<J>> {
     this.worker ??= this.start();
@@ -26,7 +28,9 @@ export class ScanWorker {
 
   private start(): Worker {
     const worker = sealedWorker(workerUrl);
+    this.answered = false;
     worker.onmessage = ({ data: { n, result, error } }: MessageEvent<ScanReply>) => {
+      this.answered = true;
       const job = this.waiting.get(n);
       this.waiting.delete(n);
       if (error === undefined) job?.resolve(result as never);
@@ -38,9 +42,9 @@ export class ScanWorker {
       // Out of memory, most likely. A fresh worker starts with the next page.
       worker.terminate();
       this.worker = null;
-      const why = navigator.onLine
+      const why = this.answered
         ? 'The browser stopped the work, often because it ran out of memory. Close other tabs and apps, then try again.'
-        : 'The scanner could not be loaded. Check the connection, then try again.';
+        : 'The scanner could not be loaded. Check the connection, then reload this page.';
       for (const { reject } of this.waiting.values()) reject(new Error(why));
       this.waiting.clear();
     };
