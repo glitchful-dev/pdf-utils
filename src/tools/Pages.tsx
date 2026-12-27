@@ -1,6 +1,7 @@
 import {
   Badge,
   Button,
+  ConfirmDialog,
   Dialog,
   dismissToast,
   Dropzone,
@@ -17,7 +18,7 @@ import {
   TileGrid,
   toast,
 } from '@glitchful-dev/ds-ui';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { PdfError } from '../lib/errors';
 import { baseName, plural } from '../lib/format';
 import { movePagesTo, nudgePages, removePages, rotatePages, type PageItem } from '../lib/pages';
@@ -83,6 +84,8 @@ function Editor({ opened: { file, password, count }, onClose }: { opened: Opened
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [range, setRange] = useState('');
   const [rangeError, setRangeError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<PageItem[] | null>(null);
+  const [closing, setClosing] = useState(false);
   const [splitting, setSplitting] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const anchor = useRef<number | null>(null);
@@ -219,14 +222,24 @@ function Editor({ opened: { file, password, count }, onClose }: { opened: Opened
   const input = { file, password };
   const note = (n: number) => [plural(n, 'page'), password && 'The new file opens without a password'].filter(Boolean).join('. ');
 
-  const save = () =>
-    job.run({
+  // Undoing back to the start leaves nothing to lose either.
+  const unsaved = history.length > 0 && saved !== pages;
+  useEffect(() => {
+    if (!unsaved) return;
+    const ask = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [unsaved]);
+  const save = async () => {
+    const done = await job.run({
       job: { op: 'arrange', input, pages: toEdits(pages) },
       label: 'Saving the PDF',
       failed: 'The PDF was not saved',
       name: `${base}-edited.pdf`,
       note: note(pages.length),
     });
+    if (done) setSaved(pages);
+  };
   const extract = () =>
     job.run({
       job: { op: 'arrange', input, pages: toEdits(chosen) },
@@ -235,9 +248,9 @@ function Editor({ opened: { file, password, count }, onClose }: { opened: Opened
       name: `${base}-pages.pdf`,
       note: note(chosen.length),
     });
-  const split = (size: number) => {
+  const split = async (size: number) => {
     setSplitting(false);
-    void job.run({
+    const done = await job.run({
       job: { op: 'split', input, pages: toEdits(pages), size, name: base },
       label: 'Splitting the PDF',
       failed: 'The PDF was not split',
@@ -245,6 +258,7 @@ function Editor({ opened: { file, password, count }, onClose }: { opened: Opened
       type: 'application/zip',
       note: `${plural(Math.ceil(pages.length / size), 'PDF')} in a ZIP file`,
     });
+    if (done) setSaved(pages);
   };
 
   const rotate = (by: number) => edit(rotatePages(pages, selected, by));
@@ -252,7 +266,7 @@ function Editor({ opened: { file, password, count }, onClose }: { opened: Opened
 
   return (
     <>
-      <OpenFile file={file} detail={pages.length === count ? plural(count, 'page') : `${pages.length} of ${count} pages`} disabled={job.busy} onClose={onClose} />
+      <OpenFile file={file} detail={pages.length === count ? plural(count, 'page') : `${pages.length} of ${count} pages`} disabled={job.busy} onClose={() => (unsaved ? setClosing(true) : onClose())} />
 
       <div className="actions">
         <Button variant="primary" size="lg" loading={job.busy} disabled={!pages.length} onClick={save}>
@@ -357,6 +371,16 @@ function Editor({ opened: { file, password, count }, onClose }: { opened: Opened
         </Menu>
       </SelectionBar>
 
+      <ConfirmDialog
+        open={closing}
+        onOpenChange={setClosing}
+        title="Discard changes to this file?"
+        description="The page changes haven’t been saved to a new PDF."
+        confirmLabel="Discard"
+        cancelLabel="Cancel"
+        danger
+        onConfirm={onClose}
+      />
       <SplitDialog open={splitting} count={pages.length} onClose={() => setSplitting(false)} onSplit={split} />
     </>
   );
@@ -429,6 +453,7 @@ const PageTile = memo(function PageTile({ page, preview, selected, dragging, dro
 });
 
 function SplitDialog({ open, count, onClose, onSplit }: { open: boolean; count: number; onClose: () => void; onSplit: (size: number) => void }) {
+  const form = useId();
   const [size, setSize] = useState<number | null>(1);
   const pages = Math.min(size ?? 1, Math.max(1, count - 1));
   const files = Math.ceil(count / pages);
@@ -442,15 +467,23 @@ function SplitDialog({ open, count, onClose, onSplit }: { open: boolean; count: 
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={() => onSplit(pages)}>
+          <Button type="submit" form={form} variant="primary">
             Split
           </Button>
         </>
       }
     >
-      <Field label="Pages in each file" hint={`Makes ${plural(files, 'PDF')}, saved together as a ZIP file.`}>
-        <NumberField value={pages} onValueChange={setSize} min={1} max={Math.max(1, count - 1)} />
-      </Field>
+      <form
+        id={form}
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSplit(pages);
+        }}
+      >
+        <Field label="Pages in each file" hint={`Makes ${plural(files, 'PDF')}, saved together as a ZIP file.`}>
+          <NumberField value={pages} onValueChange={setSize} min={1} max={Math.max(1, count - 1)} />
+        </Field>
+      </form>
     </Dialog>
   );
 }

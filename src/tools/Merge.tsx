@@ -4,6 +4,7 @@ import { PdfError } from '../lib/errors';
 import { formatBytes, plural } from '../lib/format';
 import type { PdfInfo } from '../lib/open';
 import { byName, FileList, moveItem, newId, PDF_TYPES, putBack, rejectedMessage } from '../ui/FileList';
+import { browseButton, rescueFocus } from '../ui/focus';
 import { PasswordDialog } from '../ui/PasswordDialog';
 import { JobStatus, useJob } from '../ui/useJob';
 import { inspectFile } from '../worker/client';
@@ -55,6 +56,7 @@ export function Merge() {
       change((prev) => putBack(prev, removed, index));
       removed.filter((x) => !x.info).forEach(inspect);
     };
+    if (count === items.length) rescueFocus(browseButton);
     toast({ title, action: { label: 'Undo', onClick: undo } });
   };
 

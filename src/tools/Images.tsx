@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { baseName, formatBytes, plural } from '../lib/format';
 import type { PageSize } from '../lib/images';
 import { byName, FileList, moveItem, newId, putBack, rejectedMessage } from '../ui/FileList';
+import { browseButton, rescueFocus } from '../ui/focus';
 import { JobStatus, useJob } from '../ui/useJob';
 
 type Item = { id: string; file: File };
@@ -33,6 +34,7 @@ export function Images() {
   const remove = (index: number, count: number, title: string) => {
     const removed = items.slice(index, index + count);
     change(items.toSpliced(index, count));
+    if (count === items.length) rescueFocus(browseButton);
     toast({ title, action: { label: 'Undo', onClick: () => change((prev) => putBack(prev, removed, index)) } });
   };
 
