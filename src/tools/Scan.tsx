@@ -80,16 +80,23 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
   const covered = view.at !== 'pages';
   useLayoutEffect(() => {
     if (!covered || isInstalled()) return;
-    history.pushState({ scan: true }, '');
+    const mark = `${Date.now()} ${Math.random()}`; // Not to be taken for one that a reload left behind.
+    history.pushState({ scan: mark }, '');
     const back = () => {
-      if (!history.state?.scan) setView({ at: 'pages' });
+      if (history.state?.scan !== mark) setView({ at: 'pages' });
     };
     window.addEventListener('popstate', back);
     return () => {
       window.removeEventListener('popstate', back);
-      if (history.state?.scan) history.back();
+      if (history.state?.scan === mark) history.back();
     };
   }, [covered]);
+
+  // A page that could not be taken again gives way to the old one, also while someone is looking at it.
+  const lost = view.at === 'page' && !pages.some((page) => page.id === view.id);
+  useEffect(() => {
+    if (lost) setView((now) => (now.at === 'page' ? { at: now.from } : now));
+  }, [lost]);
 
   // What had the focus went away with the view, so carry on from where it leads.
   const before = useRef(view);

@@ -11,11 +11,7 @@ const LANGUAGES = ['ces', 'eng'];
 /** The engine keeps a few hundred megabytes; a phone wants them back once the pages are read. */
 const IDLE = 45_000;
 
-/** An engine that fails to start can't be closed, so don't start one for every page while the device is offline. */
-const PAUSE = 5000;
-
 let engine: Promise<Tesseract> | null = null;
-let failedAt = -Infinity;
 let idle: ReturnType<typeof setTimeout> | undefined;
 let queue: Promise<unknown> = Promise.resolve();
 
@@ -26,9 +22,25 @@ async function start(): Promise<Tesseract> {
   const { createWorker, OEM } = await prepareReading();
   const at = new URL(`${import.meta.env.BASE_URL}ocr`, location.href).href;
   return new Promise((resolve, reject) => {
-    // Without its error handler, a language that fails to load would leave this waiting for ever.
-    const errorHandler = (error: unknown) => reject(new Error(String(error)));
-    createWorker(LANGUAGES, OEM.LSTM_ONLY, { workerPath: `${at}/worker.min.js`, corePath: at, langPath: at, gzip: true, errorHandler }).then(resolve, reject);
+    // Tesseract never hands over a worker that fails to start, and each would keep its memory. So note which one it makes.
+    let made: Worker | undefined;
+    const Real = globalThis.Worker;
+    globalThis.Worker = class extends Real {
+      constructor(...args: ConstructorParameters<typeof Worker>) {
+        super(...args);
+        made = this;
+      }
+    };
+    try {
+      // Without the error handler, a language that fails to load would leave this waiting for ever.
+      const fail = (error: unknown) => {
+        made?.terminate();
+        reject(new Error(String(error)));
+      };
+      createWorker(LANGUAGES, OEM.LSTM_ONLY, { workerPath: `${at}/worker.min.js`, corePath: at, langPath: at, gzip: true, errorHandler: fail }).then(resolve, fail);
+    } finally {
+      globalThis.Worker = Real;
+    }
   });
 }
 
@@ -43,7 +55,6 @@ export type Reading = { text: PageText; turns: number };
 
 async function read(picture: Blob): Promise<Reading> {
   clearTimeout(idle);
-  if (!engine && performance.now() - failedAt < PAUSE) throw new Error('Text recognition could not start a moment ago.');
   try {
     engine ??= start();
     const worker = await engine;
@@ -66,8 +77,7 @@ async function read(picture: Blob): Promise<Reading> {
     }
     return best.score >= 70 && best.score > upright.score + 20 ? best : upright;
   } catch (error) {
-    release(); // Offline, say, or out of memory. A later page starts afresh.
-    failedAt = performance.now();
+    release(); // Offline, say, or out of memory. The next page starts afresh.
     throw error;
   } finally {
     clearTimeout(idle);

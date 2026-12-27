@@ -317,7 +317,10 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
     const { videoWidth: vw, videoHeight: vh } = video;
     const now = performance.now();
     if (!paused()) behindSince = now;
-    else if (now - behindSince > BEHIND) stopCamera(stream);
+    else if (now - behindSince > BEHIND) {
+      stopCamera(stream);
+      sleep();
+    }
     if (!vw || !vh || paused() || document.hidden) return;
     if (!paintedAt) onLive(true);
     paintedAt = now;
@@ -374,17 +377,18 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
     if (shooting || stopped || paused() || !paintedAt) return;
     shooting = true;
     onShooting(true);
+    const instead = replace(); // Taking the picture may last a while, and this is what was asked for.
     try {
       // A phone has room for a few photos at once. More have to wait until those are put away.
       while (session.intake >= 3 && !stopped) await new Promise((go) => setTimeout(go, 50));
       const print = view.quad ? sighting?.print : undefined;
       const taken = await takePicture(video, track);
-      if (stopped) return;
+      if (stopped || replace() !== instead) return;
       // Only now: whoever sees the flash turns the page.
       const now = performance.now();
       flash = now + 350;
       navigator.vibrate?.(15);
-      const id = session.add(taken, replace());
+      const id = session.add(taken, instead);
       follower.taken(print);
       view = { ...view, hint: 'next', steady: 0 };
       foundAt = now;

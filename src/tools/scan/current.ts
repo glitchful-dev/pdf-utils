@@ -22,15 +22,17 @@ export function onTakenOver(watcher: () => void) {
 const claim = () =>
   new Promise<void>((resolve) => {
     if (!navigator.locks) return resolve();
+    let held = false;
     const hold = () => {
+      held = true;
       resolve();
       return new Promise(() => {});
     };
     navigator.locks.request('scan', { steal: true }, hold).catch(() => {
+      if (!held) return resolve(); // Site data is blocked here, so no other tab shares it either.
       void current?.then((session) => session.stop());
       current = null;
       watchers.forEach((watcher) => watcher());
-      resolve();
     });
   });
 

@@ -7,10 +7,12 @@ export class ScanWorker {
   private worker: Worker | null = null;
   private waiting = new Map<number, { resolve: (value: never) => void; reject: (reason: Error) => void }>();
   private n = 0;
+  private closed = false;
   /** Whether this worker ever ran. If not, it could not be loaded. */
   private answered = false;
 
   run<J extends ScanJob>(job: J, transfer: Transferable[] = []): Promise<ScanResult<J>> {
+    if (this.closed) return Promise.reject(new DOMException('Stopped', 'AbortError'));
     this.worker ??= this.start();
     const n = ++this.n;
     return new Promise((resolve, reject) => {
@@ -19,7 +21,9 @@ export class ScanWorker {
     });
   }
 
+  /** For good: whatever is asked of it later is refused. */
   close() {
+    this.closed = true;
     this.worker?.terminate();
     this.worker = null;
     for (const { reject } of this.waiting.values()) reject(new DOMException('Stopped', 'AbortError'));

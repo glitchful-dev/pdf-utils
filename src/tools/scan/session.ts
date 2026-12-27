@@ -96,6 +96,7 @@ export class Session {
   private saveAgain = false;
   /** Set when this scan is not the stored one any more, which must then be left alone. */
   private aside = false;
+  private stopped = false;
   private building: AbortController | null = null;
   private built = { pages: '', text: '' };
   private removed = new Map<string, Page>();
@@ -157,7 +158,7 @@ export class Session {
 
   /** Ends this session without touching what is stored: another tab carries on with it. */
   stop() {
-    this.aside = true;
+    this.aside = this.stopped = true;
     this.building?.abort();
     this.helpers.close?.();
   }
@@ -429,7 +430,7 @@ export class Session {
         this.catchUp();
       }
     } catch (error) {
-      if (this.aside) return;
+      if (this.stopped) return;
       // The PDF is fine without it. Reading is tried again with the next page.
       console.warn('Text could not be read:', error);
       this.set({ unreadable: true });
