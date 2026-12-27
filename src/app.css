@@ -101,6 +101,11 @@
   text-align: end;
   font-size: var(--ds-text-xs);
 }
+.job,
+.tool > .ds-alert {
+  scroll-margin: var(--ds-space-6);
+}
+
 .image-thumb {
   display: grid;
   place-items: center;

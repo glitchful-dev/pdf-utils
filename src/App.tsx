@@ -1,4 +1,4 @@
-import { AppShell, Icon, IconButton, Tab, TabList, TabPanel, Tabs, Toaster, useTheme } from '@glitchful-dev/ds-ui';
+import { AppShell, clearToasts, Icon, IconButton, Tab, TabList, TabPanel, Tabs, Toaster, useTheme } from '@glitchful-dev/ds-ui';
 import { useEffect, useState } from 'react';
 import { Images } from './tools/Images';
 import { Merge } from './tools/Merge';
@@ -18,6 +18,11 @@ export function App() {
   const [tool, setTool] = useState(fromHash);
   const { effective, setChoice } = useTheme();
   const other = effective === 'dark' ? 'light' : 'dark';
+
+  // An Undo belongs to the tool it came from.
+  useEffect(() => {
+    clearToasts();
+  }, [tool]);
 
   useEffect(() => {
     const follow = () => setTool(fromHash());

@@ -28,7 +28,10 @@ export function PasswordDialog({ file, onClose, onSubmit }: Props) {
     setBusy(true);
     const message = await onSubmit(password);
     setBusy(false);
-    if (message) setError(message);
+    if (message) {
+      setError(message);
+      document.getElementById(form)?.querySelector('input')?.select();
+    }
     else close();
   };
 

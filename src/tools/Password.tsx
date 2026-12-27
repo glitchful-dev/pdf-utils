@@ -1,5 +1,5 @@
 import { Alert, Button, Dropzone, Field, PasswordInput } from '@glitchful-dev/ds-ui';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { baseName } from '../lib/format';
 import type { PdfInfo } from '../lib/open';
 import { PDF_TYPES, rejectedMessage } from '../ui/FileList';
@@ -15,7 +15,12 @@ export function Password() {
   const [password, setPassword] = useState('');
   const [repeat, setRepeat] = useState('');
   const [fieldError, setFieldError] = useState<{ field: 'password' | 'repeat'; message: string } | null>(null);
+  const form = useRef<HTMLFormElement>(null);
   const job = useJob();
+
+  useEffect(() => {
+    if (fieldError) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [fieldError]);
 
   const close = () => {
     job.cancel();
@@ -104,7 +109,7 @@ export function Password() {
     <>
       <OpenFile file={file} detail={info.locked ? 'Locked' : info.encrypted ? 'Restricted' : 'No password'} onClose={close} />
       {info.encrypted ? (
-        <form className="password-form" onSubmit={removePassword}>
+        <form ref={form} className="password-form" onSubmit={removePassword}>
           {info.locked ? (
             <Field label="Current password" error={fieldError?.message}>
               <PasswordInput autoComplete="off" value={password} disabled={busy} onChange={typed(setPassword)} />
@@ -121,7 +126,7 @@ export function Password() {
           </div>
         </form>
       ) : (
-        <form className="password-form" onSubmit={addPassword}>
+        <form ref={form} className="password-form" onSubmit={addPassword}>
           <Field
             label="New password"
             hint="There is no way to recover it, so keep it somewhere safe."
