@@ -10,16 +10,32 @@ page and in its workers.
 
 - **Merge**: join PDFs in any order. Links, bookmarks, form fields and layers are kept. Locked files can be unlocked on the spot; damaged ones are named and left out.
 - **Pages**: see the pages of a PDF, then reorder, rotate, remove, extract or split them. Nothing of a removed page stays in the new file.
+- **Scan**: photograph paper pages and get a clean, searchable PDF to save or share. The page is outlined live, taken by itself once it holds still, straightened, and freed of shadows. Corners, order and looks can be changed afterwards, and photos work as well as the camera.
 - **Images**: turn photos, scans and screenshots into one PDF, the right way up and without their location and camera details.
 - **Password**: add a password (AES-256), or remove one you know.
 
 Known limits: accessibility tags and attachments are lost when files are merged or pages removed (rotating and reordering
 keep them), and any change to a digitally signed PDF makes its signature invalid.
 
+## Scanning
+
+- **On a phone**, add the site to the home screen to open the scanner like an app. On an iPhone, an app opened that way asks for the camera
+  each time it starts. To be asked only once, turn off "Open as Web App" when adding it, and set Camera to Allow in Safari's settings for the site.
+- **Pages are kept on the device** while a scan is unfinished, so a reload loses nothing. "Start new scan" and "Remove" delete them for good a
+  minute later, or when the page is closed. The PDF is the copy to keep: browsers clear what they store for sites that aren't visited.
+- **Text** is recognised in Czech and English. The first scan downloads about 7 MB for that, and 2 MB for finding pages. If the connection is
+  lost after the Scan tab has opened, scanning goes on, and the PDF only can't be searched. Opening the site needs a connection.
+- **Weak spots**: a page half covered by other things may need its corners set by hand, and curled or folded paper is not flattened.
+
+Pages are found by [DocCornerNet](https://github.com/mapo80/DocCornerNet-CoordClass), a small neural network, in the engine of
+[scanic](https://github.com/marquaye/scanic). Both are MIT licensed; the pictures it was trained on have mixed terms of their own. Text is read by
+[Tesseract](https://github.com/naptha/tesseract.js).
+
 ## How it works
 
 - `src/lib`: the PDF logic, with no browser code, on [@cantoo/pdf-lib](https://github.com/cantoo-scribe/pdf-lib), a maintained fork of pdf-lib that can encrypt and decrypt.
-- `src/worker`: runs that logic off the main thread, and draws page previews with [pdf.js](https://mozilla.github.io/pdf.js/).
+- `src/lib/scan`: finding, following, flattening and cleaning pages, also free of browser code, so that it can be tested and measured without one.
+- `src/worker`: runs that logic off the main thread, draws page previews with [pdf.js](https://mozilla.github.io/pdf.js/), and reads text.
 - `src/tools`, `src/ui`: the interface, built with the [Glitchful design system](https://ds.glitchful.dev/llms.txt). `src/app.css` is layout only.
 
 ## Development

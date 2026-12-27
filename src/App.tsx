@@ -1,14 +1,18 @@
 import { AppShell, clearToasts, Icon, IconButton, Tab, TabList, TabPanel, Tabs, Toaster, useTheme } from '@glitchful-dev/ds-ui';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ComponentType } from 'react';
 import { Images } from './tools/Images';
 import { Merge } from './tools/Merge';
 import { Pages } from './tools/Pages';
 import { Password } from './tools/Password';
+import { Scan } from './tools/Scan';
 
-const TOOLS = [
+type Entry = { id: string; tab: string; title: string; about: string; Tool: ComponentType<{ active: boolean }> };
+
+const TOOLS: Entry[] = [
   { id: 'merge', tab: 'Merge', title: 'Merge PDFs', about: 'Join two or more PDFs into one. Bookmarks, links and form fields are kept.', Tool: Merge },
   { id: 'pages', tab: 'Pages', title: 'Arrange pages', about: 'Reorder, rotate, remove, extract or split the pages of a PDF.', Tool: Pages },
   { id: 'images', tab: 'Images', title: 'Images to PDF', about: 'Put photos, scans and screenshots into one PDF.', Tool: Images },
+  { id: 'scan', tab: 'Scan', title: 'Scan to PDF', about: 'Take pictures of paper pages. Each one is found, straightened and cleaned up, and becomes a page of a PDF you can search.', Tool: Scan },
   { id: 'password', tab: 'Password', title: 'Add or remove a password', about: 'Lock a PDF with a password, or save an unlocked copy of one you can open.', Tool: Password },
 ];
 
@@ -70,7 +74,7 @@ export function App() {
                   <h2 id={`${id}-title`}>{title}</h2>
                   <p className="ds-muted">{about}</p>
                 </div>
-                <Tool />
+                <Tool active={tool === id} />
               </section>
             </TabPanel>
           ))}

@@ -1,10 +1,12 @@
-export function download(bytes: Uint8Array, name: string, type = 'application/pdf') {
-  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
+export function downloadFile(file: File) {
+  const url = URL.createObjectURL(file);
   const a = document.createElement('a');
   a.href = url;
-  a.download = name;
+  a.download = file.name;
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
+
+export const download = (bytes: Uint8Array, name: string, type = 'application/pdf') => downloadFile(new File([bytes as BlobPart], name, { type }));
