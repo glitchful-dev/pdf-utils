@@ -1,24 +1,10 @@
-import { clean, inkOnly, type Look } from '../lib/scan/clean';
+import { clean, inkOnly } from '../lib/scan/clean';
 import { findPage } from '../lib/scan/detect';
 import { flatten, type Raster } from '../lib/scan/flatten';
 import { printOf, type Sighting } from '../lib/scan/follow';
-import { flatSize, toPixels, turned, type Quad } from '../lib/scan/geometry';
-
-/** A picture as taken, kept so that corners can be moved later. */
-export type Photo = { bytes: ArrayBuffer; type: string; width: number; height: number };
-
-/** A finished page. `bits` is one bit per pixel, see `ScanImage`. */
-export type Sheet = { kind: 'jpeg' | 'png' | 'bits'; bytes: ArrayBuffer; width: number; height: number };
-
-export type Finish = { quad: Quad; turns: number; look: Look };
-
-export type Finished = {
-  sheet: Sheet;
-  /** Small JPEG for the screen. */
-  thumb: ArrayBuffer;
-  /** The page as text recognition likes it, whatever its look. */
-  legible?: ArrayBuffer;
-};
+import { flatSize, inset, toPixels, turned, type Quad } from '../lib/scan/geometry';
+import type { Finish, Finished, Photo, Sheet } from '../lib/scan/sheet';
+import { model } from './corners';
 
 export type ScanJob =
   | { op: 'see'; frame: ImageBitmap }
@@ -91,21 +77,38 @@ async function rasterOf(id: string, photo: Photo): Promise<Raster> {
 }
 
 /** Looks for the page in a smaller copy, where paper and table differ more than grain and print do. */
-async function look(source: CanvasImageSource, width: number, height: number, longest: number, careful: boolean) {
+async function look(source: CanvasImageSource, width: number, height: number, longest: number) {
   const scale = Math.min(1, longest / Math.max(width, height));
   const { canvas, context } = draw(source, Math.round(width * scale), Math.round(height * scale));
   const small = context.getImageData(0, 0, canvas.width, canvas.height);
   release(canvas);
-  return { small, quad: (await findPage(small, careful))?.quad ?? null };
+  return { small, found: await findPage(small, model) };
 }
 
 async function see(frame: ImageBitmap): Promise<Sighting> {
-  const { small, quad } = await look(frame, frame.width, frame.height, 640, false);
+  const { small, found } = await look(frame, frame.width, frame.height, 640);
   frame.close();
   let light = 0;
   for (let p = 0; p < small.data.length; p += 404) light += small.data[p + 1];
-  return { quad, light: light / Math.ceil(small.data.length / 404), print: quad ? printOf(small, quad) : undefined };
+  return {
+    quad: found?.quad ?? null,
+    sure: found?.sure,
+    print: found ? printOf(small, found.quad) : undefined,
+    light: light / Math.ceil(small.data.length / 404),
+  };
 }
+
+/** The corners in a photo. A photo is worth keeping even when looking for its page fails. */
+const cornersIn = async (canvas: OffscreenCanvas) => {
+  try {
+    const { found } = await look(canvas, canvas.width, canvas.height, 1280);
+    // A hair inside the edge, so that no sliver of the table is left around the page.
+    return found && inset(found.quad, 0.003);
+  } catch (error) {
+    console.warn('Looking for the page:', error);
+    return null;
+  }
+};
 
 async function take(id: string, source: ImageBitmap | Blob) {
   const bitmap = source instanceof ImageBitmap ? source : await createImageBitmap(source);
@@ -114,7 +117,7 @@ async function take(id: string, source: ImageBitmap | Blob) {
   const height = Math.round(bitmap.height * scale);
   const { canvas, context } = draw(bitmap, width, height);
   bitmap.close();
-  const { quad } = await look(canvas, width, height, 1280, true);
+  const quad = await cornersIn(canvas);
   last = { id, raster: context.getImageData(0, 0, width, height) };
   // Drawn afresh, so nothing of the camera's notes on place and time is left in it.
   const { kind, bytes } = await encode(canvas, 0.92);
@@ -124,7 +127,7 @@ async function take(id: string, source: ImageBitmap | Blob) {
 
 async function find(id: string, photo: Photo): Promise<Quad | null> {
   const canvas = toCanvas(await rasterOf(id, photo));
-  const { quad } = await look(canvas, photo.width, photo.height, 1280, true);
+  const quad = await cornersIn(canvas);
   release(canvas);
   return quad;
 }

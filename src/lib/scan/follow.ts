@@ -5,13 +5,15 @@ import { area, farthest, mix, toPixels, type Quad } from './geometry';
 export type Sighting = {
   /** The page's outline, or null when there is none. */
   quad: Quad | null;
+  /** Whether the outline is good enough to take the picture without asking. */
+  sure?: boolean;
   /** What is on the page, very roughly: enough to tell it from the next one. */
   print?: Float32Array;
   /** Average brightness of the frame, 0 to 255. */
   light: number;
 };
 
-export type Hint = 'search' | 'dark' | 'closer' | 'cut' | 'hold' | 'next';
+export type Hint = 'search' | 'dark' | 'closer' | 'cut' | 'tap' | 'hold' | 'next';
 
 export type View = {
   quad: Quad | null;
@@ -40,7 +42,7 @@ export class Follower {
     this.anchor = null;
   }
 
-  see({ quad, print, light }: Sighting, now: number): View {
+  see({ quad, sure, print, light }: Sighting, now: number): View {
     if (!quad) {
       this.anchor = null;
       this.doubt = null;
@@ -66,6 +68,7 @@ export class Follower {
     }
     if (area(quad) < 0.12) return this.wait('closer');
     if (quad.filter((p) => p.x < 0.004 || p.y < 0.004 || p.x > 0.996 || p.y > 0.996).length >= 2) return this.wait('cut');
+    if (!sure) return this.wait('tap');
 
     if (!this.anchor || farthest(this.anchor, quad) > STILL) {
       this.anchor = quad;

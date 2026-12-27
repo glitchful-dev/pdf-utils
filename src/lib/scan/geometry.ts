@@ -25,6 +25,12 @@ export const mix = (a: Quad, b: Quad, t: number): Quad => map(a, (p, i) => ({ x:
 /** The same page after `turns` quarter turns to the right: another corner becomes its top left. */
 export const turned = (quad: Quad, turns: number): Quad => map(quad, (_, i) => quad[(((i - turns) % 4) + 4) % 4]);
 
+/** The same shape, a little smaller: each corner moves towards the middle by a share of the way. */
+export function inset(quad: Quad, share: number): Quad {
+  const middle = { x: quad.reduce((sum, p) => sum + p.x, 0) / 4, y: quad.reduce((sum, p) => sum + p.y, 0) / 4 };
+  return mix(quad, [middle, middle, middle, middle], share);
+}
+
 /** Positive when the corners run clockwise on screen. */
 export function area(quad: Quad): number {
   let sum = 0;

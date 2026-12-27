@@ -1,8 +1,8 @@
 import type { Look } from '../../lib/scan/clean';
 import { FULL, type Quad } from '../../lib/scan/geometry';
 import type { Paper } from '../../lib/scan/pdf';
+import type { Finish, Finished, Photo, Sheet } from '../../lib/scan/sheet';
 import type { PageText } from '../../lib/scan/text';
-import type { Finish, Finished, Photo, Sheet } from '../../worker/scan.worker';
 import type { Vault } from './vault';
 
 type SheetNote = { key: string; kind: Sheet['kind']; width: number; height: number; size: number };

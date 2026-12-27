@@ -3,8 +3,10 @@ import { area, distance, isConvex, type Point, type Quad } from './geometry';
 
 type Side = { point: Point; along: Point; support: number };
 
-/** One colour channel at a point between pixels. */
-function sample({ data, width, height }: Raster, x: number, y: number, channel: number): number {
+/** One colour channel at any point of the picture. The middle of its first pixel is at a half. */
+function sample({ data, width, height }: Raster, px: number, py: number, channel: number): number {
+  const x = px - 0.5;
+  const y = py - 0.5;
   const x0 = Math.min(width - 2, Math.max(0, Math.floor(x)));
   const y0 = Math.min(height - 2, Math.max(0, Math.floor(y)));
   const fx = Math.min(1, Math.max(0, x - x0));
@@ -41,7 +43,7 @@ function findSide(image: Raster, a: Point, b: Point, reach: number): Side | null
       const off = s - wide - 2;
       const px = x + out.x * off;
       const py = y + out.y * off;
-      const inside = px >= 0 && py >= 0 && px <= image.width - 1 && py <= image.height - 1;
+      const inside = px >= 0.5 && py >= 0.5 && px <= image.width - 0.5 && py <= image.height - 0.5;
       reds[s] = inside ? sample(image, px, py, 0) : NaN;
       greens[s] = inside ? sample(image, px, py, 1) : NaN;
       blues[s] = inside ? sample(image, px, py, 2) : NaN;
@@ -130,13 +132,13 @@ function meet(p: Side, q: Side): Point | null {
  * Moves a roughly right outline onto the page's edges. Sides that can't be made out stay where they were.
  * `reach` is how far off the outline may be, as a share of its size. Returns how much of it lies on an edge.
  */
-export function refine(image: Raster, rough: Quad, reach = 0.03): { quad: Quad; support: number } {
+export function refine(image: Raster, rough: Quad, reach = 0.01): { quad: Quad; support: number } {
   const size = Math.sqrt(Math.abs(area(rough)));
   const sides = rough.map((p, i): Side => {
     const q = rough[(i + 1) % 4];
     const length = distance(p, q) || 1;
     const found = findSide(image, p, q, Math.max(4, size * reach));
-    return found && found.support > 0.4 ? found : { point: p, along: { x: (q.x - p.x) / length, y: (q.y - p.y) / length }, support: found?.support ?? 0 };
+    return found && found.support > 0.6 ? found : { point: p, along: { x: (q.x - p.x) / length, y: (q.y - p.y) / length }, support: found?.support ?? 0 };
   });
   const support = sides.reduce((sum, side) => sum + side.support, 0) / 4;
   const corners = rough.map((p, i) => {

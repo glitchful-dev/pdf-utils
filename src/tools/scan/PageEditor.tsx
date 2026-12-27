@@ -1,8 +1,8 @@
 import { Button, Icon, IconButton, Menu, MenuItem, Select, Spinner } from '@glitchful-dev/ds-ui';
 import { useEffect, useRef, useState } from 'react';
 import type { Look } from '../../lib/scan/clean';
+import type { Sheet } from '../../lib/scan/sheet';
 import { CornersIcon, RotateRightIcon } from '../../ui/icons';
-import type { Sheet } from '../../worker/scan.worker';
 import { Corners } from './Corners';
 import { isCurrent, type Page, type Session } from './session';
 

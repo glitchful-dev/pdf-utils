@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "PDF Utils",
+  "short_name": "PDF Utils",
+  "description": "Scan paper to PDF, merge PDFs, arrange their pages, and add or remove passwords, all on this device.",
+  "start_url": "/#scan",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Scan to PDF", "short_name": "Scan", "url": "/#scan", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Merge PDFs", "short_name": "Merge", "url": "/#merge", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

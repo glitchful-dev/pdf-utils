@@ -104,6 +104,7 @@ export function Camera({ session, replace, onClose, onOpenPage, onChoosePhotos }
     dark: torch === false ? 'Too dark. Turn on the light' : 'Too dark. Find more light',
     closer: 'Move closer',
     cut: 'Move back to fit the whole page',
+    tap: 'Tap the shutter to take the page',
     hold: auto ? 'Hold still' : 'Tap the shutter to take the page',
     next: replace ? 'Turn to the page to take again' : `Page ${taken} added. Turn to the next page`,
   };

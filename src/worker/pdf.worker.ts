@@ -4,9 +4,9 @@ import { partName } from '../lib/format';
 import { imagesToPdf, type ImageOptions } from '../lib/images';
 import { inspectPdf, type PdfInfo } from '../lib/open';
 import { scansToPdf, type ScanPage, type ScanPdfOptions } from '../lib/scan/pdf';
+import type { Sheet } from '../lib/scan/sheet';
 import type { PageText } from '../lib/scan/text';
 import { addPassword, arrangePages, mergePdfs, removePassword, splitPages, type PageEdit } from '../lib/pdf';
-import type { Sheet } from './scan.worker';
 
 /** A file picked by the person. It is read here, off the main thread, so that the page stays responsive. */
 export type Picked = { file: File; password?: string };
