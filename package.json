@@ -1,23 +1,30 @@
 {
   "name": "pdf-utils",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "vitest run"
   },
   "dependencies": {
-    "pdf-lib": "^1.17.1",
+    "@cantoo/pdf-lib": "^2.11.1",
+    "@glitchful-dev/ds-css": "https://ds.glitchful.dev/pkg/ds-css-0.5.0.tgz",
+    "@glitchful-dev/ds-ui": "https://ds.glitchful.dev/pkg/ds-ui-0.5.0.tgz",
+    "fflate": "^0.8.4",
+    "pdfjs-dist": "^6.5.438",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@types/node": "^22.20.8",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.6.3",
-    "vite": "^6.4.6"
+    "vite": "^6.4.6",
+    "vitest": "^5.1.2"
   }
 }

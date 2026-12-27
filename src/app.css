@@ -1,0 +1,171 @@
+/* Layout only. How things look comes from @glitchful-dev/ds-css; every value here is one of its tokens. */
+
+.logo {
+  width: var(--ds-space-7);
+  height: var(--ds-space-7);
+}
+.app-title {
+  font-size: var(--ds-text-lg);
+}
+
+.page {
+  box-sizing: border-box;
+  max-width: 56rem;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: var(--ds-space-7) var(--ds-space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-space-6);
+}
+.footer {
+  margin-top: auto;
+  padding-top: var(--ds-space-7);
+  font-size: var(--ds-text-sm);
+}
+
+.tool {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-space-6);
+  padding-top: var(--ds-space-6);
+}
+.tool h2 {
+  margin-bottom: var(--ds-space-2);
+}
+
+.actions,
+.summary,
+.options,
+.select-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ds-space-4);
+}
+.summary > p {
+  flex: 1 1 auto;
+}
+.options {
+  align-items: flex-end;
+  gap: var(--ds-space-6);
+}
+.options > .ds-checkbox {
+  min-height: var(--ds-control-h-md);
+}
+.options__field {
+  flex: 0 1 14rem;
+}
+.select-pages {
+  align-items: flex-start;
+}
+.select-pages__field {
+  flex: 0 1 18rem;
+}
+/* Level with the input: below the label and the gap that Field puts under it. */
+.select-pages > .ds-button {
+  margin-top: calc(var(--ds-text-sm) * var(--ds-leading-tight) + var(--ds-space-2));
+}
+
+.job {
+  display: flex;
+  align-items: center;
+  gap: var(--ds-space-5);
+}
+.job__bar {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-space-2);
+}
+
+.password-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-space-6);
+}
+.password-form > .ds-field {
+  max-width: 24rem;
+}
+
+.files,
+.open-file {
+  border: var(--ds-border-width) solid var(--ds-border);
+  border-radius: var(--ds-radius-3);
+}
+.files > li + li {
+  border-top: var(--ds-border-width) solid var(--ds-border-subtle);
+}
+.files__index {
+  min-width: 1.5em;
+  text-align: end;
+  font-size: var(--ds-text-xs);
+}
+.image-thumb {
+  display: grid;
+  place-items: center;
+  width: var(--ds-space-8);
+  height: var(--ds-space-8);
+  margin-inline-start: var(--ds-space-4);
+  border-radius: var(--ds-radius-1);
+  background: var(--ds-surface-sunken);
+  overflow: hidden;
+}
+.image-thumb > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.page-tile {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 10rem;
+}
+.page-tile[data-dragging] {
+  opacity: 0.4;
+}
+/* Where dragged pages will land. */
+.page-tile[data-drop]::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: var(--ds-space-2);
+  background: var(--ds-accent);
+}
+.page-tile[data-drop='after']::before {
+  inset-inline: auto 0;
+}
+@media (forced-colors: active) {
+  .page-tile[data-drop]::before {
+    background: Highlight;
+  }
+}
+.page-tile__sheet {
+  position: absolute;
+  inset: var(--ds-space-4);
+  display: grid;
+  place-items: center;
+}
+.page-tile__sheet > img {
+  max-width: 100%;
+  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
+  box-shadow: var(--ds-shadow-sm);
+}
+.drag-ghost {
+  position: fixed;
+  top: -100vh;
+  pointer-events: none;
+}
+
+@media (max-width: 480px) {
+  .summary > p {
+    flex-basis: 100%;
+  }
+  .select-pages > .ds-button {
+    margin-top: 0;
+  }
+}
