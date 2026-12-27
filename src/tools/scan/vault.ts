@@ -40,6 +40,8 @@ async function connect(): Promise<IDBDatabase> {
   return db;
 }
 
+const isFull = (error: unknown) => (error as Error | null)?.name === 'QuotaExceededError';
+
 function onDevice(first: IDBDatabase): Vault {
   let db: Promise<IDBDatabase> | null = Promise.resolve(first);
   /** Safari drops the connection of a page that was in the background for a while. Connecting again is all it takes. */
@@ -47,8 +49,10 @@ function onDevice(first: IDBDatabase): Vault {
     try {
       return await work(await (db ??= connect()));
     } catch (error) {
-      if ((error as Error | null)?.name === 'QuotaExceededError') throw error;
+      if (isFull(error)) throw error;
+      db?.then((old) => old.close()).catch(() => {});
       db = null;
+      await new Promise((go) => setTimeout(go, 200));
       return work(await (db = connect()));
     }
   };
@@ -60,11 +64,24 @@ function onDevice(first: IDBDatabase): Vault {
       return settled(transaction);
     });
   const read = <T>(store: string, work: (store: IDBObjectStore) => IDBRequest<T>) => using((open) => done(work(open.transaction(store).objectStore(store))));
+  /** What the store would not take. Better in memory than lost. */
+  const held = new Map<string, ArrayBuffer>();
   return {
     lasting: true,
-    put: (key, bytes) => write('files', (files) => files.put(bytes, key)),
-    get: (key) => read('files', (files) => files.get(key)),
-    drop: (keys) => write('files', (files) => keys.forEach((key) => files.delete(key))),
+    put: async (key, bytes) => {
+      try {
+        await write('files', (files) => files.put(bytes, key));
+        held.delete(key);
+      } catch (error) {
+        if (isFull(error)) throw error;
+        held.set(key, bytes);
+      }
+    },
+    get: async (key) => held.get(key) ?? (await read('files', (files) => files.get(key))),
+    drop: (keys) => {
+      keys.forEach((key) => held.delete(key));
+      return write('files', (files) => keys.forEach((key) => files.delete(key)));
+    },
     keys: () => read('files', (files) => files.getAllKeys()) as Promise<string[]>,
     saveNotes: (notes) => write('notes', (store) => store.put(notes, NOTES)),
     loadNotes: () => read('notes', (store) => store.get(NOTES)),

@@ -4,7 +4,7 @@ import { plural } from '../../lib/format';
 import { Follower, type Hint, type Sighting, type View } from '../../lib/scan/follow';
 import { mix, type Quad } from '../../lib/scan/geometry';
 import { LightIcon } from '../../ui/icons';
-import { cameraProblem, hasTorch, openCamera, setTorch, stopCamera, takePicture } from './camera';
+import { cameraProblem, hasTorch, isApple, openCamera, setTorch, stopCamera, takePicture } from './camera';
 import { eyes } from './current';
 import type { Session } from './session';
 
@@ -24,7 +24,8 @@ type Props = {
 const AUTO = 'scan-auto';
 const SEE_EVERY = 70; // Milliseconds between looks. More would only warm the phone.
 const GIVE_UP = 4000; // Without a page for this long, say what might help.
-const ASLEEP = 90_000; // Without a page for this long, let the screen turn itself off.
+const IDLE = 180_000; // Without a page for this long nobody is scanning, and the camera only warms the phone.
+const BEHIND = 60_000; // How long the camera stays on while a page is open in front of it.
 
 const remembered = () => {
   try {
@@ -92,6 +93,12 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
           onShooting: setShooting,
           onTaken: (id) => latest.current.onTaken(id),
           onLost: () => setAttempt((n) => n + 1),
+          onIdle: () => {
+            live.current?.stop();
+            live.current = null;
+            setProblem({ title: 'The camera is paused', message: 'It saw no page for a while.' });
+            setStatus('off');
+          },
         });
       },
       (error) => {
@@ -182,9 +189,12 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
               <Button variant="primary" size="lg" autoFocus onClick={onChoosePhotos}>
                 Choose photos
               </Button>
-              <Button size="lg" onClick={onUsePhoneCamera}>
-                Use the phone’s camera
-              </Button>
+              {/* An iPhone offers its camera among the photos already, and a computer has none. */}
+              {!isApple && matchMedia('(pointer: coarse)').matches && (
+                <Button size="lg" onClick={onUsePhoneCamera}>
+                  Use the phone’s camera
+                </Button>
+              )}
               <Button size="lg" variant="ghost" onClick={() => setAttempt((n) => n + 1)}>
                 Try again
               </Button>
@@ -239,13 +249,14 @@ type ViewOptions = {
   onShooting: (shooting: boolean) => void;
   onTaken: (id: string) => void;
   onLost: () => void;
+  onIdle: () => void;
 };
 
 /**
  * Everything that happens many times a second, kept away from React: paints the camera with the border
  * of the page over it, looks for the page, and takes the picture when it holds still.
  */
-function startView({ stream, video, canvas, shutter, session, auto, paused, replace, onLive, onHint, onShooting, onTaken, onLost }: ViewOptions) {
+function startView({ stream, video, canvas, shutter, session, auto, paused, replace, onLive, onHint, onShooting, onTaken, onLost, onIdle }: ViewOptions) {
   const [track] = stream.getVideoTracks();
   const context = canvas.getContext('2d', { alpha: false })!;
   const follower = new Follower();
@@ -263,6 +274,7 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
   let border: Quad | null = null;
   let flash = 0;
   let takenAt = -Infinity;
+  let behindSince = performance.now();
   let foundAt = performance.now();
   let hint: { now: Shown; since: number; next: Shown; nextSince: number } = { now: 'search', since: 0, next: 'search', nextSince: 0 };
 
@@ -288,8 +300,7 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
       sighting = seen;
       view = follower.see(seen, at);
       if (view.quad) foundAt = at;
-      if (at - foundAt > ASLEEP) sleep();
-      else if (view.quad && !lock) void awake();
+      if (at - foundAt > IDLE) return onIdle();
       say(view.hint === 'search' && at - foundAt > GIVE_UP ? 'lost' : view.hint, at);
       shutter.style.setProperty('--steady', String(auto() ? view.steady : 0));
       if (view.steady >= 1 && auto() && session.intake < 2) void shoot();
@@ -304,8 +315,10 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
     if (stopped) return;
     schedule();
     const { videoWidth: vw, videoHeight: vh } = video;
-    if (!vw || !vh || paused()) return;
     const now = performance.now();
+    if (!paused()) behindSince = now;
+    else if (now - behindSince > BEHIND) stopCamera(stream);
+    if (!vw || !vh || paused() || document.hidden) return;
     if (!paintedAt) onLive(true);
     paintedAt = now;
 
@@ -395,13 +408,15 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
     lock = null;
   };
   // A call, another app or a locked screen stops the camera. Carry on if it comes back by itself, or open it again.
-  const rest = () => {
-    paintedAt = 0; // What is still on screen is an old picture, and must not be taken for a page.
-    onLive(false);
-  };
   const back = () => {
     sleep();
-    if (document.hidden) return rest();
+    if (document.hidden) {
+      paintedAt = 0; // What is on screen now is old by the time someone looks again.
+      return onLive(false);
+    }
+    if (paused()) return; // It is looked after when it is needed again.
+    if (track.readyState === 'ended') return onLost();
+    foundAt = performance.now();
     void awake();
     void video.play().catch(() => {});
     const before = paintedAt;
@@ -415,7 +430,6 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
   };
   document.addEventListener('visibilitychange', back);
   track.addEventListener('ended', back);
-  track.addEventListener('mute', rest);
   video.addEventListener('resize', turnedPhone);
 
   video.srcObject = stream;
@@ -430,7 +444,6 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
       stopped = true;
       document.removeEventListener('visibilitychange', back);
       track.removeEventListener('ended', back);
-      track.removeEventListener('mute', rest);
       video.removeEventListener('resize', turnedPhone);
       sleep();
       stopCamera(stream);
