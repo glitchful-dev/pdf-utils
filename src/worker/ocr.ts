@@ -15,10 +15,17 @@ let engine: Promise<Tesseract> | null = null;
 let idle: ReturnType<typeof setTimeout> | undefined;
 let queue: Promise<unknown> = Promise.resolve();
 
+/** Small, so it can be loaded ahead. The engine and the languages wait until there is a page to read. */
+export const prepareReading = () => import('tesseract.js');
+
 async function start(): Promise<Tesseract> {
-  const { createWorker, OEM } = await import('tesseract.js');
+  const { createWorker, OEM } = await prepareReading();
   const at = new URL(`${import.meta.env.BASE_URL}ocr`, location.href).href;
-  return createWorker(LANGUAGES, OEM.LSTM_ONLY, { workerPath: `${at}/worker.min.js`, corePath: at, langPath: at, gzip: true });
+  return new Promise((resolve, reject) => {
+    // Without its error handler, a language that fails to load would leave this waiting for ever.
+    const errorHandler = (error: unknown) => reject(new Error(String(error)));
+    createWorker(LANGUAGES, OEM.LSTM_ONLY, { workerPath: `${at}/worker.min.js`, corePath: at, langPath: at, gzip: true, errorHandler }).then(resolve, reject);
+  });
 }
 
 function release() {
@@ -32,10 +39,9 @@ export type Reading = { text: PageText; turns: number };
 
 async function read(picture: Blob): Promise<Reading> {
   clearTimeout(idle);
-  engine ??= start();
-  engine.catch(() => (engine = null)); // Offline the first time, say. The next page tries again.
-  const worker = await engine;
   try {
+    engine ??= start();
+    const worker = await engine;
     const attempt = async (turns: number, longest: number) => {
       const canvas = await turned(picture, turns, longest);
       const { data } = await worker.recognize(canvas, {}, { text: false, blocks: true });
@@ -54,7 +60,11 @@ async function read(picture: Blob): Promise<Reading> {
       if (other.score >= 80) break;
     }
     return best.score >= 70 && best.score > upright.score + 20 ? best : upright;
+  } catch (error) {
+    release(); // Offline, say, or out of memory. The next page starts afresh.
+    throw error;
   } finally {
+    clearTimeout(idle);
     idle = setTimeout(release, IDLE);
   }
 }

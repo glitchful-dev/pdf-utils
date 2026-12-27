@@ -1,6 +1,7 @@
 import { Button, Spinner } from '@glitchful-dev/ds-ui';
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { distance, FULL, isConvex, toPixels, turned, type Point, type Quad } from '../../lib/scan/geometry';
+import { rescueFocus } from '../../ui/focus';
 import type { Page, Session } from './session';
 
 const NAMES = ['Top left corner', 'Top right corner', 'Bottom right corner', 'Bottom left corner', 'Top edge', 'Right edge', 'Bottom edge', 'Left edge'];
@@ -26,6 +27,7 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
   const grab = useRef<{ from: Point; quad: Quad } | null>(null);
 
   const { id, turns } = page;
+  useEffect(() => rescueFocus(() => stage.current), []);
   useEffect(() => {
     let gone = false;
     void (async () => {
@@ -153,7 +155,7 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
   const right = held !== null && spots[held].x < stage.current!.clientWidth / 2;
   return (
     <>
-      <div ref={stage} className="corners" data-held={held !== null || undefined}>
+      <div ref={stage} className="corners" tabIndex={-1} data-held={held !== null || undefined}>
         {!picture && (failed ? <p role="alert">The photo of this page can’t be opened.</p> : <Spinner size="lg" label="Opening the photo" />)}
         <div hidden={!picture} style={{ position: 'absolute', left: box.x, top: box.y, width: box.width, height: box.height }}>
           <canvas ref={canvas} aria-hidden="true" />

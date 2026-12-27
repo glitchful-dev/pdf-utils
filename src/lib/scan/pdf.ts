@@ -4,7 +4,7 @@ import type { Progress } from '../pdf';
 import { snapRatio, type Point } from './geometry';
 import type { Line, PageText } from './text';
 
-/** A flattened page: an ordinary picture, or one bit per pixel (1 is white, rows padded to bytes). */
+/** A flattened page: an ordinary picture, or one bit per pixel (1 is white, rows padded to bytes), compressed by zlib. */
 export type ScanImage = { width: number; height: number } & ({ jpeg: Uint8Array } | { png: Uint8Array } | { bits: Uint8Array });
 
 export type ScanPage = { image: ScanImage; text?: PageText };
@@ -124,19 +124,14 @@ function textLayer(lines: Line[], font: InvisibleFont, toPoints: (p: Point) => P
     const [from, to] = baseline;
     const slope = to.x === from.x ? 0 : (to.y - from.y) / (to.x - from.x);
     const size = Math.max(1, height * scale);
-    const show = (text: string, width: number) => {
-      const natural = [...text].length * 0.5 * size;
-      out.push(`${n(Math.max(1, (100 * width * scale) / natural))} Tz ${font.encode(text)} Tj`);
-    };
     out.push(`/T ${n(size)} Tf`);
-    words.forEach(({ text, x0, x1 }, i) => {
-      if (!text) return;
+    for (const { text, x0, x1 } of words) {
+      if (!text) continue;
       const at = toPoints({ x: x0, y: from.y + slope * ((x0 + x1) / 2 - from.x) });
-      out.push(`1 0 0 1 ${n(at.x)} ${n(at.y)} Tm`);
-      show(text, x1 - x0);
-      // The space fills the gap exactly; readers tell words apart by where letters are.
-      if (i < words.length - 1) show(' ', words[i + 1].x0 - x1);
-    });
+      const natural = [...text].length * 0.5 * size;
+      // The space belongs to the word: Chrome's viewer drops a blank letter that stands alone, and "v Praze" becomes "Praze".
+      out.push(`1 0 0 1 ${n(at.x)} ${n(at.y)} Tm ${n(Math.max(1, (100 * (x1 - x0) * scale) / natural))} Tz ${font.encode(`${text} `)} Tj`);
+    }
   }
   out.push('ET');
   return out.join('\n');
@@ -156,8 +151,8 @@ export async function scansToPdf(pages: ScanPage[], { paper, title }: ScanPdfOpt
     let ref: PDFRef;
     if ('bits' in image) {
       const { width, height, bits } = image;
-      const dict = { Type: 'XObject', Subtype: 'Image', Width: width, Height: height, ColorSpace: 'DeviceGray', BitsPerComponent: 1 };
-      ref = context.register(context.flateStream(bits, dict));
+      const dict = { Type: 'XObject', Subtype: 'Image', Width: width, Height: height, ColorSpace: 'DeviceGray', BitsPerComponent: 1, Filter: 'FlateDecode' };
+      ref = context.register(context.stream(bits, dict));
     } else {
       const embedded = 'jpeg' in image ? await doc.embedJpg(image.jpeg) : await doc.embedPng(image.png);
       await embedded.embed();

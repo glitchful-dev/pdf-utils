@@ -29,13 +29,37 @@ const settled = (transaction: IDBTransaction) =>
     transaction.onerror = transaction.onabort = () => reject(transaction.error);
   });
 
-function onDevice(db: IDBDatabase): Vault {
-  const write = (store: string, work: (store: IDBObjectStore) => void) => {
-    const transaction = db.transaction(store, 'readwrite');
-    work(transaction.objectStore(store));
-    return settled(transaction);
+async function connect(): Promise<IDBDatabase> {
+  const request = indexedDB.open('scan', 1);
+  request.onupgradeneeded = () => {
+    request.result.createObjectStore('files');
+    request.result.createObjectStore('notes');
   };
-  const read = <T>(store: string, work: (store: IDBObjectStore) => IDBRequest<T>) => done(work(db.transaction(store).objectStore(store)));
+  const db = await done(request);
+  db.onversionchange = () => db.close();
+  return db;
+}
+
+function onDevice(first: IDBDatabase): Vault {
+  let db: Promise<IDBDatabase> | null = Promise.resolve(first);
+  /** Safari drops the connection of a page that was in the background for a while. Connecting again is all it takes. */
+  const using = async <T>(work: (db: IDBDatabase) => Promise<T>): Promise<T> => {
+    try {
+      return await work(await (db ??= connect()));
+    } catch (error) {
+      if ((error as Error | null)?.name === 'QuotaExceededError') throw error;
+      db = null;
+      return work(await (db = connect()));
+    }
+  };
+  const write = (store: string, work: (store: IDBObjectStore) => void) =>
+    using((open) => {
+      const transaction = open.transaction(store, 'readwrite');
+      work(transaction.objectStore(store));
+      transaction.commit?.(); // Not left for later: the page may be closing.
+      return settled(transaction);
+    });
+  const read = <T>(store: string, work: (store: IDBObjectStore) => IDBRequest<T>) => using((open) => done(work(open.transaction(store).objectStore(store))));
   return {
     lasting: true,
     put: (key, bytes) => write('files', (files) => files.put(bytes, key)),
@@ -64,14 +88,7 @@ export function inMemory(): Vault {
 /** Opens the store, or falls back to memory where the browser has none, as in some private windows. */
 export async function openVault(): Promise<Vault> {
   try {
-    const request = indexedDB.open('scan', 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('files');
-      request.result.createObjectStore('notes');
-    };
-    const db = await done(request);
-    db.onversionchange = () => db.close();
-    return onDevice(db);
+    return onDevice(await connect());
   } catch (error) {
     console.warn('Scans are not kept:', error);
     return inMemory();

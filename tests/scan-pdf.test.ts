@@ -1,11 +1,12 @@
 import { PDFDocument } from '@cantoo/pdf-lib';
+import { zlibSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { scansToPdf, type ScanPage } from '../src/lib/scan/pdf';
 import type { Line } from '../src/lib/scan/text';
 import { dump, fixture, read } from './helpers';
 
 const blank = (width: number, height: number, lines?: Line[]): ScanPage => ({
-  image: { width, height, bits: new Uint8Array(Math.ceil(width / 8) * height).fill(0xff) },
+  image: { width, height, bits: zlibSync(new Uint8Array(Math.ceil(width / 8) * height).fill(0xff)) },
   text: lines && { width, lines },
 });
 const line = (y: number, ...words: string[]): Line => ({
@@ -35,6 +36,12 @@ describe('scans to PDF', () => {
     ];
     const { text } = await read(await scansToPdf(pages, options));
     expect(text).toEqual([expect.stringMatching(/^Příliš žluťoučký kůň ?úpěl ďábelské ódy$/), 'Total € 1,250.00']);
+  });
+
+  it('keeps every blank letter in a string with its neighbour, or Chrome loses words like "v" and "3"', async () => {
+    const written = await dump(await scansToPdf([blank(1000, 1414, [line(200, 'v', 'Praze', '3')])], options));
+    const strings = [...written.matchAll(/<([0-9a-f]+)> Tj/g)].map((match) => match[1].length / 4);
+    expect(strings).toEqual([2, 6, 2]);
   });
 
   it('lays each word over its picture', async () => {

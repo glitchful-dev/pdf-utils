@@ -38,7 +38,10 @@ export class ScanWorker {
       // Out of memory, most likely. A fresh worker starts with the next page.
       worker.terminate();
       this.worker = null;
-      for (const { reject } of this.waiting.values()) reject(new Error('The browser stopped the work, often because it ran out of memory.'));
+      const why = navigator.onLine
+        ? 'The browser stopped the work, often because it ran out of memory. Close other tabs and apps, then try again.'
+        : 'The scanner could not be loaded. Check the connection, then try again.';
+      for (const { reject } of this.waiting.values()) reject(new Error(why));
       this.waiting.clear();
     };
     return worker;

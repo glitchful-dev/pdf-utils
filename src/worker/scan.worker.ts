@@ -1,16 +1,21 @@
+import { zlibSync } from 'fflate';
 import { clean, inkOnly } from '../lib/scan/clean';
-import { findPage } from '../lib/scan/detect';
+import { findPage, LOOKS_AT, type Found } from '../lib/scan/detect';
 import { flatten, type Raster } from '../lib/scan/flatten';
-import { printOf, type Sighting } from '../lib/scan/follow';
+import { likeness, printOf, SAME, type Sighting } from '../lib/scan/follow';
 import { flatSize, inset, toPixels, turned, type Quad } from '../lib/scan/geometry';
+import type { ScanPage, ScanPdfOptions } from '../lib/scan/pdf';
 import type { Finish, Finished, Photo, Sheet } from '../lib/scan/sheet';
+import type { PageText } from '../lib/scan/text';
 import { model } from './corners';
 
 export type ScanJob =
+  | { op: 'warm'; toBuild: boolean }
   | { op: 'see'; frame: ImageBitmap }
-  | { op: 'take'; id: string; source: ImageBitmap | Blob }
+  | { op: 'take'; id: string; source: ImageBitmap | Blob; spare?: ImageBitmap }
   | { op: 'find'; id: string; photo: Photo }
-  | { op: 'finish'; id: string; photo: Photo; finish: Finish; legible: boolean };
+  | { op: 'finish'; id: string; photo: Photo; finish: Finish; legible: boolean }
+  | { op: 'build'; pages: { sheet: Sheet; text?: PageText }[]; options: ScanPdfOptions };
 
 export type ScanResult<J extends ScanJob> = J['op'] extends 'see'
   ? Sighting
@@ -18,7 +23,11 @@ export type ScanResult<J extends ScanJob> = J['op'] extends 'see'
     ? { photo: Photo; quad: Quad | null }
     : J['op'] extends 'find'
       ? Quad | null
-      : Finished;
+      : J['op'] extends 'build'
+        ? Uint8Array
+        : J['op'] extends 'finish'
+          ? Finished
+          : null;
 
 export type ScanReply = { n: number; result?: unknown; error?: string };
 
@@ -98,38 +107,56 @@ async function see(frame: ImageBitmap): Promise<Sighting> {
   };
 }
 
-/** The corners in a photo. A photo is worth keeping even when looking for its page fails. */
-const cornersIn = async (canvas: OffscreenCanvas) => {
+/** Looks for the page in a photo. A photo is worth keeping even when that fails. */
+const sightIn = async (picture: OffscreenCanvas | ImageBitmap) => {
   try {
-    const { found } = await look(canvas, canvas.width, canvas.height, 1280);
-    // A hair inside the edge, so that no sliver of the table is left around the page.
-    return found && inset(found.quad, 0.003);
+    return await look(picture, picture.width, picture.height, 1280);
   } catch (error) {
     console.warn('Looking for the page:', error);
-    return null;
+    return { found: null };
   }
 };
 
-async function take(id: string, source: ImageBitmap | Blob) {
-  const bitmap = source instanceof ImageBitmap ? source : await createImageBitmap(source);
+/** A hair inside the edge, so that no sliver of the table is left around the page. */
+const cornersOf = (found: Found | null) => found && inset(found.quad, 0.003);
+
+async function take(id: string, source: ImageBitmap | Blob, spare?: ImageBitmap) {
+  last = null; // Two photos at once would be a lot for a phone.
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = source instanceof ImageBitmap ? source : await createImageBitmap(source);
+  } catch (error) {
+    if (!spare) throw new Error('This picture can’t be opened here. Save it as JPG or PNG and add it again.', { cause: error });
+    [bitmap, spare] = [spare, undefined];
+  }
   const scale = Math.min(1, PHOTO / Math.max(bitmap.width, bitmap.height));
   const width = Math.round(bitmap.width * scale);
   const height = Math.round(bitmap.height * scale);
   const { canvas, context } = draw(bitmap, width, height);
   bitmap.close();
-  const quad = await cornersIn(canvas);
+  const seen = await sightIn(canvas);
+  if (spare) {
+    // Some phones take the photo a moment after what was on screen. If the page had gone by then, the screen had it.
+    const screen = await sightIn(spare);
+    const gone = screen.found && (!seen.found || likeness(printOf(screen.small, screen.found.quad), printOf(seen.small, seen.found.quad)) < SAME);
+    if (gone) {
+      release(canvas);
+      return take(id, spare);
+    }
+    spare.close();
+  }
   last = { id, raster: context.getImageData(0, 0, width, height) };
   // Drawn afresh, so nothing of the camera's notes on place and time is left in it.
   const { kind, bytes } = await encode(canvas, 0.92);
   release(canvas);
-  return { photo: { bytes, type: `image/${kind}`, width, height }, quad };
+  return { photo: { bytes, type: `image/${kind}`, width, height }, quad: cornersOf(seen.found) };
 }
 
 async function find(id: string, photo: Photo): Promise<Quad | null> {
   const canvas = toCanvas(await rasterOf(id, photo));
-  const quad = await cornersIn(canvas);
+  const { found } = await sightIn(canvas);
   release(canvas);
-  return quad;
+  return cornersOf(found);
 }
 
 async function finish(id: string, photo: Photo, { quad, turns, look: as }: Finish, legible: boolean): Promise<Finished> {
@@ -164,7 +191,7 @@ async function finish(id: string, photo: Photo, { quad, turns, look: as }: Finis
       for (let x = 0; x < width; x++, p += 4) page.data[p] = page.data[p + 1] = page.data[p + 2] = bits[row + (x >> 3)] & (0x80 >> (x & 7)) ? 255 : 0;
     }
     canvas = toCanvas(page);
-    sheet = { kind: 'bits', bytes: bits.buffer as ArrayBuffer, width, height };
+    sheet = { kind: 'bits', bytes: zlibSync(bits).slice().buffer, width, height };
   } else {
     clean(page, as);
     canvas = toCanvas(page);
@@ -176,16 +203,34 @@ async function finish(id: string, photo: Photo, { quad, turns, look: as }: Finis
   return { sheet, thumb, legible: text };
 }
 
-const run = (job: ScanJob): Promise<unknown> => {
+/** pdf-lib is big, and only needed here. */
+const pdf = () => import('../lib/scan/pdf');
+
+const toPage = ({ sheet: { kind, bytes, width, height }, text }: { sheet: Sheet; text?: PageText }): ScanPage => ({
+  image: { width, height, [kind]: new Uint8Array(bytes) } as ScanPage['image'],
+  text,
+});
+
+/** Loads everything there is to load, so that scanning goes on when the connection doesn't. */
+async function warm(toBuild: boolean) {
+  await Promise.all([model(new Uint8ClampedArray(LOOKS_AT * LOOKS_AT * 4)), toBuild && pdf()]);
+  return null;
+}
+
+const run = async (job: ScanJob): Promise<unknown> => {
   switch (job.op) {
+    case 'warm':
+      return warm(job.toBuild);
     case 'see':
       return see(job.frame);
     case 'take':
-      return take(job.id, job.source);
+      return take(job.id, job.source, job.spare);
     case 'find':
       return find(job.id, job.photo);
     case 'finish':
       return finish(job.id, job.photo, job.finish, job.legible);
+    case 'build':
+      return (await pdf()).scansToPdf(job.pages.map(toPage), job.options);
   }
 };
 

@@ -4,7 +4,7 @@ import type { Quad } from './geometry';
 /** A picture as taken, kept so that corners can be moved later. */
 export type Photo = { bytes: ArrayBuffer; type: string; width: number; height: number };
 
-/** A finished page. `bits` is one bit per pixel, see `ScanImage`. */
+/** A finished page. `bits` is one bit per pixel, compressed, see `ScanImage`. */
 export type Sheet = { kind: 'jpeg' | 'png' | 'bits'; bytes: ArrayBuffer; width: number; height: number };
 
 /** What makes a sheet out of a photo. `turns` are quarter turns to the right. */

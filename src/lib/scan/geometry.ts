@@ -136,6 +136,7 @@ export function flatSize(corners: Quad, picture: Size, longest: number): Size {
   let height = Math.max(distance(tl, bl), distance(tr, br));
   if (width / height > ratio) height = width / ratio;
   else width = height * ratio;
-  const scale = Math.min(1, longest / Math.max(width, height));
+  // A long receipt may use as many pixels as a sheet of A4 does.
+  const scale = Math.min(1, longest / Math.min(Math.max(width, height), Math.sqrt(width * height * Math.SQRT2)));
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }

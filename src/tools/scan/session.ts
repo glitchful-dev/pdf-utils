@@ -38,6 +38,10 @@ export type ScanState = {
   /** The PDF of exactly these pages, once it is built. Lacks only text that is still being read. */
   file: File | null;
   problem: string | null;
+  /** Something that went wrong but was dealt with. */
+  notice: string | null;
+  /** Whether that PDF has all the text there is. */
+  complete: boolean;
   /** Pages whose text is still to be read. */
   unread: number;
   /** Text recognition isn't available, for example because the device is offline. */
@@ -46,14 +50,19 @@ export type ScanState = {
 
 export type BuildPage = { sheet: Sheet; text?: PageText };
 
+/** A chosen file, or a picture of the camera. A `spare` is what was on screen when a separate photo was asked for. */
+export type Source = Blob | { picture: ImageBitmap | Blob; spare?: ImageBitmap };
+
 /** The work a session hands out, so that it can be tested without a browser. */
 export type Helpers = {
   vault: Vault;
-  take(id: string, source: ImageBitmap | Blob): Promise<{ photo: Photo; quad: Quad | null }>;
+  take(id: string, source: Source): Promise<{ photo: Photo; quad: Quad | null }>;
   find(id: string, photo: Photo): Promise<Quad | null>;
   finish(id: string, photo: Photo, finish: Finish, legible: boolean): Promise<Finished>;
   read(legible: ArrayBuffer): Promise<{ text: PageText; turns: number }>;
   build(pages: BuildPage[], options: { paper: Paper; title: string }): Promise<Uint8Array>;
+  /** Lets go of the workers. */
+  close?(): void;
   now(): Date;
 };
 
@@ -85,7 +94,9 @@ export class Session {
   private busy = false;
   private saving: Promise<void> = Promise.resolve();
   private saveAgain = false;
-  private builds = 0;
+  /** Set when this scan is not the stored one any more, which must then be left alone. */
+  private aside = false;
+  private building: AbortController | null = null;
   private built = { pages: '', text: '' };
   private removed = new Map<string, Page>();
   private last = 0;
@@ -100,6 +111,8 @@ export class Session {
       paper: 'auto',
       file: null,
       problem: null,
+      notice: null,
+      complete: false,
       unread: 0,
       unreadable: false,
     };
@@ -114,49 +127,89 @@ export class Session {
   /** Brings back an unfinished scan, if there is one. */
   async restore() {
     const { vault } = this.helpers;
+    const twice = <T>(read: () => Promise<T>) => read().catch(read);
     try {
-      const notes = (await vault.loadNotes()) as Notes | undefined;
-      const kept = new Set(await vault.keys());
+      const notes = (await twice(() => vault.loadNotes())) as Notes | undefined;
+      const kept = new Set(await twice(() => vault.keys()));
       const pages: Page[] = [];
       for (const page of notes?.version === 1 ? notes.pages : []) {
         if (!page.photo || !kept.has(`${page.id}/photo`)) continue;
-        const thumb = await vault.get(`${page.id}/thumb`);
+        const thumb = await vault.get(`${page.id}/thumb`).catch(() => undefined);
         const whole = page.sheet && thumb && kept.has(`${page.id}/sheet`);
         pages.push({ ...page, failed: undefined, sheet: whole ? page.sheet : undefined, thumb: thumb && this.address(thumb) });
       }
-      // Pages that were taken while this was loading come after.
-      if (notes && pages.length) this.set({ pages: [...pages, ...this.state.pages], name: notes.name, look: notes.look, paper: notes.paper });
-      const mine = new Set(this.state.pages.map((page) => page.id));
-      await vault.drop([...kept].filter((key) => !mine.has(key.split('/')[0])));
+      if (notes && pages.length) this.set({ pages, name: notes.name, look: notes.look, paper: notes.paper });
+      const mine = new Set(pages.map((page) => page.id));
+      const stray = [...kept].filter((key) => !mine.has(key.split('/')[0]));
+      if (stray.length) await vault.drop(stray);
     } catch (error) {
+      // What can't be read now may be readable later, so nothing is written over it.
       console.warn('The last scan could not be opened:', error);
+      this.aside = true;
+      this.set({ lasting: false, notice: 'The last scan could not be opened. Reload this page to try again.' });
     }
     this.set({ ready: true });
     this.state.pages.forEach((page) => this.work(page.id));
     this.rebuild();
   }
 
+  /** Ends this session without touching what is stored: another tab carries on with it. */
+  stop() {
+    this.aside = true;
+    this.building?.abort();
+    this.helpers.close?.();
+  }
+
   /** Adds a page, or takes one again. Returns its id at once; the page fills in when it is ready. */
-  add(source: ImageBitmap | Blob, replace?: string): string {
+  add(source: Source, replace?: string): string {
     const id = `p${Date.now().toString(36)}${(++this.last).toString(36)}`;
     const old = replace === undefined ? undefined : this.page(replace);
     const page: Page = { id, quad: FULL, found: null, turns: 0, settled: false, look: old?.look ?? this.state.look };
-    this.set({ pages: old ? this.state.pages.map((p) => (p.id === old.id ? page : p)) : [...this.state.pages, page] });
-    if (old) this.forget([old]);
+    if (old) this.swap(old.id, page);
+    else this.set({ pages: [...this.state.pages, page], notice: null });
+    this.rebuild();
     // Ahead of all other work: until it is put away, a photo takes up fifty megabytes.
     void this.enqueue(async () => {
-      if (!this.page(id)) return;
+      if (!this.page(id) && !this.removed.has(id)) return;
       try {
         const { photo, quad } = await this.helpers.take(id, source);
         const { bytes, ...note } = photo;
         await this.keep(`${id}/photo`, bytes);
+        if (!this.page(id) && !this.removed.has(id)) return void (await this.helpers.vault.drop([`${id}/photo`]));
         this.change(id, { photo: note, quad: quad ?? FULL, found: quad });
         this.work(id);
       } catch (error) {
-        this.fail(id, error);
+        const before = old && this.removed.get(old.id);
+        if (before && this.page(id)) {
+          this.removed.delete(before.id);
+          this.set({
+            pages: this.state.pages.map((each) => (each.id === id ? before : each)),
+            notice: 'The new picture could not be used, so the page was left as it was.',
+          });
+          this.work(before.id);
+          this.rebuild();
+        } else this.fail(id, error);
       }
     }, true);
     return id;
+  }
+
+  /** Puts a page in the place of another, which can still be brought back. */
+  private swap(from: string, to: Page) {
+    const old = this.page(from);
+    if (!old) return;
+    this.removed.set(from, old);
+    this.set({ pages: this.state.pages.map((page) => (page.id === from ? to : page)), notice: null });
+  }
+
+  /** Undoes a retake: the old page returns, and the new one goes. */
+  bringBack(old: string, taken: string) {
+    const page = this.removed.get(old);
+    if (!page || !this.page(taken)) return;
+    this.removed.delete(old);
+    this.swap(taken, page);
+    this.work(old);
+    this.rebuild();
   }
 
   setCorners(id: string, quad: Quad) {
@@ -170,6 +223,15 @@ export class Session {
       const photo = await this.photo(id);
       return photo ? this.helpers.find(id, photo) : null;
     });
+  }
+
+  /** From now on only the person turns this page: they are working on it. */
+  settle(id: string) {
+    this.change(id, { settled: true });
+  }
+
+  dismissNotice() {
+    this.set({ notice: null });
   }
 
   rotate(id: string, by = 1) {
@@ -263,6 +325,7 @@ export class Session {
     const unread = unreadable ? 0 : pages.filter((page) => !page.failed && page.text?.key !== shape(page)).length;
     this.state = { ...this.state, ...change, unread };
     if (this.state.file && contents(this.state) !== this.built.pages) this.state.file = null;
+    this.state.complete = !!this.state.file && !unread && !this.built.text.includes('false');
     this.listeners.forEach((listener) => listener());
     if (change.pages || change.name !== undefined || change.look || change.paper) this.save();
   }
@@ -284,7 +347,14 @@ export class Session {
   /** Runs one thing at a time: a phone has memory for one full photo, not for several. */
   private enqueue<T>(job: () => Promise<T>, urgent = false): Promise<T> {
     return new Promise((resolve, reject) => {
-      (urgent ? this.urgent : this.jobs).push(() => job().then(resolve, reject));
+      (urgent ? this.urgent : this.jobs).push(async () => {
+        // Whatever goes wrong in one job, the next ones still get their turn.
+        try {
+          resolve(await job());
+        } catch (error) {
+          reject(error as Error);
+        }
+      });
       if (this.busy) return;
       this.busy = true;
       void (async () => {
@@ -298,7 +368,12 @@ export class Session {
   private work(id: string) {
     void this.enqueue(async () => {
       const page = this.page(id);
-      if (!page?.photo || (isCurrent(page) && page.text?.key === shape(page))) return;
+      if (!page?.photo) return;
+      if (isCurrent(page) && page.text?.key === shape(page)) {
+        if (page.failed) this.change(id, { failed: undefined });
+        this.rebuild();
+        return;
+      }
       try {
         const photo = await this.photo(id);
         if (photo) await this.finish(id, photo);
@@ -337,9 +412,15 @@ export class Session {
         this.work(id);
         return;
       }
-      this.change(id, { text: { ...text, key } });
-      this.set({ unreadable: false });
+      // On a page someone turned, text that runs another way would end up in the wrong places.
+      this.change(id, { text: turns ? { width: 1, lines: [], key } : { ...text, key } });
+      if (this.state.unreadable) {
+        // It works again, so catch up on the pages that missed out.
+        this.set({ unreadable: false });
+        this.state.pages.forEach((each) => this.work(each.id));
+      }
     } catch (error) {
+      if (this.aside) return;
       // The PDF is fine without it. Reading is tried again with the next page.
       console.warn('Text could not be read:', error);
       this.set({ unreadable: true });
@@ -353,28 +434,30 @@ export class Session {
     const good = pages.filter((page) => !page.failed);
     const key = contents(this.state);
     const text = JSON.stringify(good.map((page) => page.text?.key === shape(page)));
-    const build = ++this.builds;
+    this.building?.abort();
     // A file that only lacks some text stays, so that it can be shared until its replacement is ready.
     if (this.state.file && text === this.built.text) return;
     if (this.state.problem) this.set({ problem: null });
     if (!good.length || !good.every(isCurrent)) return;
+    const { signal } = (this.building = new AbortController());
     void (async () => {
-      await new Promise((go) => setTimeout(go, 120)); // Typing a name shouldn't build a file per letter.
-      if (build !== this.builds) return;
+      // Typing a name shouldn't build a file per letter, nor fifty pages of text fifty files.
+      await new Promise((go) => setTimeout(go, !this.state.file ? 200 : this.state.unread ? 3000 : 100));
       try {
         const parts: BuildPage[] = [];
         for (const page of good) {
+          if (signal.aborted) return;
           const sheet = await this.sheet(page.id);
           if (!sheet) throw new Error('A page is missing from this device’s storage.');
           parts.push({ sheet, text: page.text?.key === shape(page) ? page.text : undefined });
         }
-        if (build !== this.builds) return;
+        if (signal.aborted) return;
         const bytes = await this.helpers.build(parts, { paper, title: name.trim() || 'Scan' });
-        if (build !== this.builds) return;
+        if (signal.aborted) return;
         this.built = { pages: key, text };
         this.set({ file: new File([bytes as BlobPart], fileName(name), { type: 'application/pdf' }), problem: null });
       } catch (error) {
-        if (build === this.builds) this.set({ file: null, problem: error instanceof Error ? error.message : String(error) });
+        if (!signal.aborted) this.set({ file: null, problem: error instanceof Error ? error.message : String(error) });
       }
     })();
   }
@@ -382,7 +465,8 @@ export class Session {
   /** Tries again to build a PDF that failed. */
   retry() {
     this.built = { pages: '', text: '' };
-    this.state.pages.filter((page) => page.failed).forEach((page) => this.change(page.id, { failed: undefined }));
+    // A page without its photo can't be made any more; it has to be taken again.
+    this.state.pages.filter((page) => page.failed && page.photo).forEach((page) => this.change(page.id, { failed: undefined }));
     this.state.pages.forEach((page) => this.work(page.id));
     void this.enqueue(async () => this.rebuild());
   }
@@ -401,15 +485,16 @@ export class Session {
   private forget(pages: Page[]) {
     pages.forEach((page) => page.thumb && URL.revokeObjectURL(page.thumb));
     const keys = pages.flatMap(({ id }) => [`${id}/photo`, `${id}/sheet`, `${id}/thumb`]);
-    if (keys.length) void this.enqueue(() => this.helpers.vault.drop(keys));
+    if (keys.length) void this.helpers.vault.drop(keys).catch((error) => console.warn('Not deleted:', error));
   }
 
   /** Writes down the state of the scan, one write at a time and never an old one after a newer one. */
   private save() {
-    if (this.saveAgain) return;
+    if (this.saveAgain || this.aside) return;
     this.saveAgain = true;
     this.saving = this.saving.then(async () => {
       this.saveAgain = false;
+      if (this.aside) return;
       const { name, look, paper } = this.state;
       const pages = this.state.pages.map(({ thumb: _, ...page }) => page);
       await this.helpers.vault.saveNotes({ version: 1, pages, name, look, paper } satisfies Notes);

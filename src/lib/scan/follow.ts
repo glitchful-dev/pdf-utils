@@ -25,7 +25,8 @@ export type View = {
 const STILL = 0.014; // Corners may wander this far, as a share of the picture, and still count as still.
 const HOLD = 700; // How long they have to, in milliseconds.
 const FORGET = 350; // How long an outline stays when the page is not found for a moment.
-const SAME = 0.55; // Prints more alike than this are the same page. Look-alike letters stay below 0.5.
+/** Prints more alike than this are the same page. Look-alike letters stay below 0.5. */
+export const SAME = 0.55;
 
 /** Turns sightings, which jump around a little, into a calm outline, a hint and the moment to take the picture. */
 export class Follower {

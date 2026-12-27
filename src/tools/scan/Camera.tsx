@@ -1,29 +1,42 @@
 import { Button, Icon, IconButton, readToken, Spinner } from '@glitchful-dev/ds-ui';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { plural } from '../../lib/format';
 import { Follower, type Hint, type Sighting, type View } from '../../lib/scan/follow';
 import { mix, type Quad } from '../../lib/scan/geometry';
 import { LightIcon } from '../../ui/icons';
-import { ScanWorker } from '../../worker/scan';
 import { cameraProblem, hasTorch, openCamera, setTorch, stopCamera, takePicture } from './camera';
+import { eyes } from './current';
 import type { Session } from './session';
 
 type Props = {
   session: Session;
   /** Page to take again, instead of adding one. */
   replace?: string;
+  /** Something else is in front. The camera stays on, because an iPhone may ask for it again otherwise. */
+  paused: boolean;
+  onTaken: (id: string) => void;
   onClose: () => void;
   onOpenPage: (id: string) => void;
   onChoosePhotos: () => void;
+  onUsePhoneCamera: () => void;
 };
 
 const AUTO = 'scan-auto';
 const SEE_EVERY = 70; // Milliseconds between looks. More would only warm the phone.
 const GIVE_UP = 4000; // Without a page for this long, say what might help.
+const ASLEEP = 90_000; // Without a page for this long, let the screen turn itself off.
+
+const remembered = () => {
+  try {
+    return localStorage.getItem(AUTO) !== 'off';
+  } catch {
+    return true; // Storage is blocked. The scanner works without it.
+  }
+};
 
 type Shown = Hint | 'lost';
 
-export function Camera({ session, replace, onClose, onOpenPage, onChoosePhotos }: Props) {
+export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage, onChoosePhotos, onUsePhoneCamera }: Props) {
   const { pages } = useSyncExternalStore(session.subscribe, session.get);
   const dialog = useRef<HTMLDialogElement>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -34,17 +47,26 @@ export function Camera({ session, replace, onClose, onOpenPage, onChoosePhotos }
   const [problem, setProblem] = useState<ReturnType<typeof cameraProblem> | null>(null);
   const [hint, setHint] = useState<Shown>('search');
   const [shooting, setShooting] = useState(false);
-  const [auto, setAuto] = useState(() => localStorage.getItem(AUTO) !== 'off');
+  const [auto, setAuto] = useState(remembered);
   const [torch, setTorchState] = useState<boolean | null>(null);
   const [attempt, setAttempt] = useState(0);
 
-  const latest = useRef({ auto, replace, onClose });
-  latest.current = { auto, replace, onClose };
+  // Taking a page again throws the old one out, so that is never done without a tap.
+  const byItself = auto && !replace;
+  const latest = useRef({ byItself, replace, paused, onTaken });
+  latest.current = { byItself, replace, paused, onTaken };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const box = dialog.current!;
     box.showModal();
-    return () => box.close();
+    // Zooming is off here, but a page zoomed in before would leave the shutter out of reach. Then it may be zoomed out.
+    const free = () => void (box.style.touchAction = (visualViewport?.scale ?? 1) > 1.01 ? 'auto' : '');
+    free();
+    visualViewport?.addEventListener('resize', free);
+    return () => {
+      visualViewport?.removeEventListener('resize', free);
+      box.close();
+    };
   }, []);
 
   useEffect(() => {
@@ -62,12 +84,13 @@ export function Camera({ session, replace, onClose, onOpenPage, onChoosePhotos }
           canvas: canvas.current!,
           shutter: shutter.current!,
           session,
-          auto: () => latest.current.auto,
+          auto: () => latest.current.byItself,
+          paused: () => latest.current.paused,
           replace: () => latest.current.replace,
-          onLive: () => setStatus('live'),
+          onLive: (live) => setStatus(live ? 'live' : 'starting'),
           onHint: setHint,
           onShooting: setShooting,
-          onTaken: () => latest.current.replace && latest.current.onClose(),
+          onTaken: (id) => latest.current.onTaken(id),
           onLost: () => setAttempt((n) => n + 1),
         });
       },
@@ -85,8 +108,17 @@ export function Camera({ session, replace, onClose, onOpenPage, onChoosePhotos }
     };
   }, [session, attempt]);
 
+  // The camera may have stopped while something else was in front.
+  useEffect(() => {
+    if (!paused) live.current?.wake();
+  }, [paused]);
+
   const toggleAuto = () => {
-    localStorage.setItem(AUTO, auto ? 'off' : 'on');
+    try {
+      localStorage.setItem(AUTO, auto ? 'off' : 'on');
+    } catch {
+      // Not remembered, then.
+    }
     setAuto(!auto);
   };
   const toggleTorch = async () => {
@@ -105,7 +137,7 @@ export function Camera({ session, replace, onClose, onOpenPage, onChoosePhotos }
     closer: 'Move closer',
     cut: 'Move back to fit the whole page',
     tap: 'Tap the shutter to take the page',
-    hold: auto ? 'Hold still' : 'Tap the shutter to take the page',
+    hold: byItself ? 'Hold still' : 'Tap the shutter to take the page',
     next: replace ? 'Turn to the page to take again' : `Page ${taken} added. Turn to the next page`,
   };
 
@@ -125,9 +157,11 @@ export function Camera({ session, replace, onClose, onOpenPage, onChoosePhotos }
           <Icon name="x" />
         </IconButton>
         <span className="ds-spacer" />
-        <Button variant="ghost" aria-pressed={auto} title={auto ? 'Pause taking pages by itself' : 'Take pages by itself'} onClick={toggleAuto}>
-          {auto ? 'Auto' : 'Auto off'}
-        </Button>
+        {!replace && (
+          <Button variant="ghost" onClick={toggleAuto}>
+            {auto ? 'Pause auto' : 'Resume auto'}
+          </Button>
+        )}
         {torch !== null && (
           <IconButton size="lg" label={torch ? 'Turn off the light' : 'Turn on the light'} aria-pressed={torch} onClick={toggleTorch}>
             <LightIcon />
@@ -138,7 +172,7 @@ export function Camera({ session, replace, onClose, onOpenPage, onChoosePhotos }
       <div className="camera__stage">
         {/* Behind the canvas and never hidden: an iPhone stops sending pictures to a video nobody can see. */}
         <video ref={video} playsInline muted autoPlay aria-hidden="true" />
-        <canvas ref={canvas} aria-hidden="true" />
+        <canvas ref={canvas} aria-hidden="true" hidden={!!problem} />
         {status === 'starting' && <Spinner size="lg" label="Starting the camera" />}
         {problem ? (
           <div className="camera__problem" role="alert">
@@ -148,7 +182,10 @@ export function Camera({ session, replace, onClose, onOpenPage, onChoosePhotos }
               <Button variant="primary" size="lg" autoFocus onClick={onChoosePhotos}>
                 Choose photos
               </Button>
-              <Button size="lg" onClick={() => setAttempt((n) => n + 1)}>
+              <Button size="lg" onClick={onUsePhoneCamera}>
+                Use the phone’s camera
+              </Button>
+              <Button size="lg" variant="ghost" onClick={() => setAttempt((n) => n + 1)}>
                 Try again
               </Button>
             </div>
@@ -162,8 +199,8 @@ export function Camera({ session, replace, onClose, onOpenPage, onChoosePhotos }
 
       <div className="camera__controls">
         {newest && !replace ? (
-          <button type="button" className="camera__last" onClick={() => onOpenPage(newest.id)} aria-label={`Open page ${taken}. ${plural(taken, 'page')} so far`}>
-            {newest.thumb ? <img key={newest.id} src={newest.thumb} alt="" /> : <Spinner label="Straightening the page" />}
+          <button type="button" className="camera__last" onClick={() => onOpenPage(newest.id)} aria-label={`Open page ${taken}${newest.failed ? ', which failed' : ''}. ${plural(taken, 'page')} so far`}>
+            {newest.failed ? <Icon name="alert" /> : newest.thumb ? <img key={newest.id} src={newest.thumb} alt="" /> : <Spinner label="Straightening the page" />}
             <span className="camera__count ds-num" aria-hidden="true">
               {taken}
             </span>
@@ -195,11 +232,12 @@ type ViewOptions = {
   shutter: HTMLElement;
   session: Session;
   auto: () => boolean;
+  paused: () => boolean;
   replace: () => string | undefined;
-  onLive: () => void;
+  onLive: (live: boolean) => void;
   onHint: (hint: Shown) => void;
   onShooting: (shooting: boolean) => void;
-  onTaken: () => void;
+  onTaken: (id: string) => void;
   onLost: () => void;
 };
 
@@ -207,10 +245,9 @@ type ViewOptions = {
  * Everything that happens many times a second, kept away from React: paints the camera with the border
  * of the page over it, looks for the page, and takes the picture when it holds still.
  */
-function startView({ stream, video, canvas, shutter, session, auto, replace, onLive, onHint, onShooting, onTaken, onLost }: ViewOptions) {
+function startView({ stream, video, canvas, shutter, session, auto, paused, replace, onLive, onHint, onShooting, onTaken, onLost }: ViewOptions) {
   const [track] = stream.getVideoTracks();
   const context = canvas.getContext('2d', { alpha: false })!;
-  const eyes = new ScanWorker();
   const follower = new Follower();
   const color = readToken('accent', canvas);
   const light = readToken('fg-on-media', canvas);
@@ -225,12 +262,14 @@ function startView({ stream, video, canvas, shutter, session, auto, replace, onL
   let view: View = { quad: null, hint: 'search', steady: 0 };
   let border: Quad | null = null;
   let flash = 0;
+  let takenAt = -Infinity;
   let foundAt = performance.now();
   let hint: { now: Shown; since: number; next: Shown; nextSince: number } = { now: 'search', since: 0, next: 'search', nextSince: 0 };
 
   const say = (next: Shown, now: number) => {
     if (next !== hint.next) hint = { ...hint, next, nextSince: now };
     // Long enough to read, and not for something that lasts a single frame.
+    if (now - takenAt < 1500 && next !== 'next') return;
     if (hint.next === hint.now || now - hint.nextSince < 200 || now - hint.since < 900) return;
     hint = { ...hint, now: next, since: now };
     onHint(next);
@@ -244,11 +283,13 @@ function startView({ stream, video, canvas, shutter, session, auto, replace, onL
       const scale = 640 / Math.max(w, h);
       const frame = await createImageBitmap(video, { resizeWidth: Math.round(w * scale), resizeHeight: Math.round(h * scale), resizeQuality: 'medium' });
       const seen = await eyes.run({ op: 'see', frame }, [frame]);
-      if (stopped || shooting) return;
+      if (stopped || shooting || paused()) return;
       const at = performance.now();
       sighting = seen;
       view = follower.see(seen, at);
       if (view.quad) foundAt = at;
+      if (at - foundAt > ASLEEP) sleep();
+      else if (view.quad && !lock) void awake();
       say(view.hint === 'search' && at - foundAt > GIVE_UP ? 'lost' : view.hint, at);
       shutter.style.setProperty('--steady', String(auto() ? view.steady : 0));
       if (view.steady >= 1 && auto() && session.intake < 2) void shoot();
@@ -263,9 +304,9 @@ function startView({ stream, video, canvas, shutter, session, auto, replace, onL
     if (stopped) return;
     schedule();
     const { videoWidth: vw, videoHeight: vh } = video;
-    if (!vw || !vh) return;
+    if (!vw || !vh || paused()) return;
     const now = performance.now();
-    if (!paintedAt) onLive();
+    if (!paintedAt) onLive(true);
     paintedAt = now;
 
     const density = Math.min(2, devicePixelRatio);
@@ -288,12 +329,7 @@ function startView({ stream, video, canvas, shutter, session, auto, replace, onL
       for (const p of border) context.lineTo(x + p.x * w, y + p.y * h);
       context.closePath();
       context.lineJoin = 'round';
-      const holding = view.steady > 0;
-      if (now < flash) {
-        context.globalAlpha = (flash - now) / 350;
-        context.fillStyle = light;
-        context.fill();
-      }
+      const holding = view.steady > 0 && auto();
       context.globalAlpha = 0.16;
       context.fillStyle = color;
       context.fill();
@@ -306,6 +342,13 @@ function startView({ stream, video, canvas, shutter, session, auto, replace, onL
       context.lineWidth = (holding ? 5 : 3) * density;
       context.stroke();
     }
+    if (now < flash) {
+      context.globalAlpha = (flash - now) / 350;
+      context.fillStyle = light;
+      if (border) context.fill();
+      else context.fillRect(x, y, w, h);
+      context.globalAlpha = 1;
+    }
     if (!looking && !shooting && now - lookedAt > SEE_EVERY) void look(now);
   };
 
@@ -315,23 +358,28 @@ function startView({ stream, video, canvas, shutter, session, auto, replace, onL
   };
 
   const shoot = async () => {
-    if (shooting || stopped || !paintedAt) return;
+    if (shooting || stopped || paused() || !paintedAt) return;
     shooting = true;
     onShooting(true);
     try {
-      flash = performance.now() + 350;
-      navigator.vibrate?.(15);
-      const print = view.quad ? sighting?.print : undefined;
       // A phone has room for a few photos at once. More have to wait until those are put away.
       while (session.intake >= 3 && !stopped) await new Promise((go) => setTimeout(go, 50));
-      const picture = await takePicture(video, track);
-      session.add(picture, replace());
+      const print = view.quad ? sighting?.print : undefined;
+      const taken = await takePicture(video, track);
+      if (stopped) return;
+      // Only now: whoever sees the flash turns the page.
+      const now = performance.now();
+      flash = now + 350;
+      navigator.vibrate?.(15);
+      const id = session.add(taken, replace());
       follower.taken(print);
       view = { ...view, hint: 'next', steady: 0 };
-      foundAt = performance.now();
+      foundAt = now;
+      hint = { now: 'next', since: now, next: 'next', nextSince: now };
+      takenAt = now;
+      onHint('next');
       shutter.style.setProperty('--steady', '0');
-      if (print) say('next', foundAt);
-      onTaken();
+      onTaken(id);
     } catch (error) {
       console.warn('Taking the picture:', error);
     } finally {
@@ -340,16 +388,25 @@ function startView({ stream, video, canvas, shutter, session, auto, replace, onL
     }
   };
 
-  // A call, another app or a locked screen stops the camera. Carry on if it comes back by itself, or open it again.
   let lock: WakeLockSentinel | null = null;
-  const awake = () => navigator.wakeLock?.request('screen').then((next) => (stopped ? void next.release() : void (lock = next)), () => {});
+  const awake = () => navigator.wakeLock?.request('screen').then((next) => (stopped || lock ? void next.release() : void (lock = next)), () => {});
+  const sleep = () => {
+    void lock?.release().catch(() => {});
+    lock = null;
+  };
+  // A call, another app or a locked screen stops the camera. Carry on if it comes back by itself, or open it again.
+  const rest = () => {
+    paintedAt = 0; // What is still on screen is an old picture, and must not be taken for a page.
+    onLive(false);
+  };
   const back = () => {
-    if (document.hidden) return;
+    sleep();
+    if (document.hidden) return rest();
     void awake();
     void video.play().catch(() => {});
     const before = paintedAt;
     setTimeout(() => {
-      if (!stopped && !document.hidden && (track.readyState === 'ended' || paintedAt === before)) onLost();
+      if (!stopped && !document.hidden && !paused() && (track.readyState === 'ended' || paintedAt === before)) onLost();
     }, 1500);
   };
   const turnedPhone = () => {
@@ -358,6 +415,7 @@ function startView({ stream, video, canvas, shutter, session, auto, replace, onL
   };
   document.addEventListener('visibilitychange', back);
   track.addEventListener('ended', back);
+  track.addEventListener('mute', rest);
   video.addEventListener('resize', turnedPhone);
 
   video.srcObject = stream;
@@ -367,13 +425,14 @@ function startView({ stream, video, canvas, shutter, session, auto, replace, onL
 
   return {
     shoot,
+    wake: () => !document.hidden && back(),
     stop() {
       stopped = true;
       document.removeEventListener('visibilitychange', back);
       track.removeEventListener('ended', back);
+      track.removeEventListener('mute', rest);
       video.removeEventListener('resize', turnedPhone);
-      void lock?.release().catch(() => {});
-      eyes.close();
+      sleep();
       stopCamera(stream);
       video.srcObject = null;
     },

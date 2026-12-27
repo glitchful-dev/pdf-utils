@@ -1,16 +1,16 @@
 import { Alert, Badge, Button, dismissToast, Dropzone, Field, Icon, Input, Select, Spinner, Tile, TileGrid, toast } from '@glitchful-dev/ds-ui';
-import { useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
 import type { Look } from '../lib/scan/clean';
 import type { Paper } from '../lib/scan/pdf';
 import { formatBytes, plural } from '../lib/format';
 import { downloadFile } from '../ui/download';
 import { rejectedMessage } from '../ui/FileList';
-import { browseButton, rescueFocus } from '../ui/focus';
+import { rescueFocus } from '../ui/focus';
 import { CameraIcon, ShareIcon } from '../ui/icons';
 import { canShare, share } from '../ui/share';
 import { Camera } from './scan/Camera';
 import { isApple, isInstalled } from './scan/camera';
-import { currentSession } from './scan/current';
+import { currentSession, onTakenOver } from './scan/current';
 import { LOOKS, PageEditor } from './scan/PageEditor';
 import { fileName, isCurrent, type Session } from './scan/session';
 
@@ -22,17 +22,43 @@ const PAPERS: { value: Paper; label: string }[] = [
 
 export function Scan({ active }: { active: boolean }) {
   const [session, setSession] = useState<Session | null>(null);
+  const [elsewhere, setElsewhere] = useState(false);
+  const open = useCallback(() => {
+    setElsewhere(false);
+    void currentSession().then(setSession);
+  }, []);
   // An unfinished scan takes some work to bring back, so not before someone looks here.
   useEffect(() => {
-    if (active) void currentSession().then(setSession);
-  }, [active]);
-  return session && <Scanner session={session} />;
+    if (active) open();
+  }, [active, open]);
+  useEffect(
+    () =>
+      onTakenOver(() => {
+        setSession(null);
+        setElsewhere(true);
+      }),
+    [],
+  );
+  if (elsewhere) {
+    return (
+      <Alert tone="info" title="The scan is open in another tab" actions={<Button size="sm" onClick={open}>Continue here</Button>}>
+        Its pages can only change in one place at a time.
+      </Alert>
+    );
+  }
+  return session && <Scanner session={session} active={active} />;
 }
 
-type View = { at: 'pages' } | { at: 'camera'; replace?: string } | { at: 'page'; id: string; from: 'pages' | 'camera' };
+/** A page opened from the camera goes back there, and the camera waits behind it. */
+type From = 'pages' | 'camera';
+type View = { at: 'pages' } | { at: 'camera'; replace?: string; from?: From } | { at: 'page'; id: string; from: From };
 type Outcome = { tone: 'success' | 'danger'; title: string; text: string };
 
-function Scanner({ session }: { session: Session }) {
+/** How long a removed page can be brought back. It is private too, so it doesn't stay on the device for longer. */
+const REGRET = 60_000;
+let emptying: ReturnType<typeof setTimeout> | undefined;
+
+function Scanner({ session, active }: { session: Session; active: boolean }) {
   const state = useSyncExternalStore(session.subscribe, session.get);
   const { pages, name, look, paper, file } = state;
   const [view, setView] = useState<View>({ at: 'pages' });
@@ -40,43 +66,92 @@ function Scanner({ session }: { session: Session }) {
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [sharing, setSharing] = useState(false);
   const photos = useRef<HTMLInputElement>(null);
-  const camera = useRef<HTMLButtonElement>(null);
+  const phoneCamera = useRef<HTMLInputElement>(null);
+  const start = useRef<HTMLButtonElement>(null);
+
+  // Another tool was opened, say from the app's icon. The camera must not go on behind it.
+  useEffect(() => {
+    if (!active) setView({ at: 'pages' });
+  }, [active]);
+
+  // In a browser tab, going back closes what is open instead of leaving the site. Before the camera starts, because
+  // an iPhone has been known to ask for it again when the address changes. An installed app has nothing to go back to.
+  const covered = view.at !== 'pages';
+  useLayoutEffect(() => {
+    if (!covered || isInstalled()) return;
+    history.pushState({ scan: true }, '');
+    const back = () => {
+      if (!history.state?.scan) setView({ at: 'pages' });
+    };
+    window.addEventListener('popstate', back);
+    return () => {
+      window.removeEventListener('popstate', back);
+      if (history.state?.scan) history.back();
+    };
+  }, [covered]);
+
+  // What had the focus went away with the view, so carry on from where it leads.
+  const before = useRef(view);
+  useEffect(() => {
+    const from = before.current;
+    before.current = view;
+    if (view.at !== 'pages' || from.at === 'pages') return;
+    const page = from.at === 'page' ? `[data-page="${from.id}"] button` : '';
+    rescueFocus(() => (page && document.querySelector<HTMLElement>(page)) || document.querySelector<HTMLElement>('.scan-pages button') || start.current);
+  }, [view]);
 
   const choosePhotos = () => photos.current?.click();
-  const addPhotos = (files: Iterable<File>, replace?: string) => {
+  const addPhotos = (files: Iterable<File>) => {
+    const replace = view.at === 'camera' ? view.replace : undefined;
     setError(null);
     setOutcome(null);
     for (const each of files) {
-      if (each.type.startsWith('image/') || /\.hei[cf]$/i.test(each.name)) session.add(each, replace);
-      else setError(rejectedMessage([each], 'image'));
-      if (replace) break;
+      if (!each.type.startsWith('image/') && !/\.hei[cf]$/i.test(each.name)) {
+        setError(rejectedMessage([each], 'image'));
+        continue;
+      }
+      const id = session.add(each, replace);
+      if (replace) {
+        offerRetake(replace, id);
+        break;
+      }
     }
     setView({ at: 'pages' });
   };
-  const openCameraView = (replace?: string) => {
+  const openCamera = () => {
     setOutcome(null);
-    setView({ at: 'camera', replace });
+    setView({ at: 'camera' });
   };
 
-  const remove = (ids?: string[]) => {
-    const count = ids?.length ?? pages.length;
-    const title = ids ? `Removed page ${pages.findIndex((page) => page.id === ids[0]) + 1}` : `Removed ${plural(count, 'page')}`;
-    const undo = session.remove(ids);
-    setOutcome(null);
-    if (count === pages.length) rescueFocus(() => camera.current ?? browseButton());
-    const id = toast({ title, action: { label: 'Undo', onClick: undo } });
-    // Removed pages are private too, so they don't stay on the device for long.
-    clearTimeout(trash);
-    trash = setTimeout(() => {
+  /** One Undo at a time, for the latest thing taken away. */
+  const offerUndo = (title: string, onClick: () => void) => {
+    const id = toast({ id: 'scan-undo', title, duration: REGRET, action: { label: 'Undo', onClick } });
+    const empty = () => {
+      clearTimeout(emptying);
+      window.removeEventListener('pagehide', empty);
       dismissToast(id);
       session.emptyTrash();
-    }, 60_000);
+    };
+    clearTimeout(emptying);
+    emptying = setTimeout(empty, REGRET);
+    window.addEventListener('pagehide', empty);
+  };
+  const offerRetake = (old: string, taken: string) => offerUndo(`Took page ${pages.findIndex((page) => page.id === old) + 1} again`, () => session.bringBack(old, taken));
+  const remove = (ids?: string[]) => {
+    const undo = session.remove(ids);
+    setOutcome(null);
+    offerUndo(ids ? `Removed page ${pages.findIndex((page) => page.id === ids[0]) + 1}` : `Removed ${plural(pages.length, 'page')}`, undo);
+  };
+  const startNew = () => {
+    remove();
+    openCamera();
   };
 
+  const early = 'Its text was not read yet, so this copy can’t be searched.';
   const save = () => {
     if (!file) return;
     downloadFile(file);
-    setOutcome({ tone: 'success', title: `Saved ${file.name}`, text: formatBytes(file.size) });
+    setOutcome({ tone: 'success', title: `Saved ${file.name}`, text: state.complete || state.unreadable ? formatBytes(file.size) : early });
   };
   const send = async () => {
     if (!file || sharing) return;
@@ -84,11 +159,14 @@ function Scanner({ session }: { session: Session }) {
     setOutcome(null);
     const result = await share(file);
     setSharing(false);
+    if (result === 'shared') setOutcome({ tone: 'success', title: `Shared ${file.name}`, text: state.complete || state.unreadable ? formatBytes(file.size) : early });
     if (result === 'failed') setOutcome({ tone: 'danger', title: 'The PDF was not shared', text: 'Try again, or save it and send it from there.' });
   };
 
   const drag = useReorder((id, to) => session.move(id, to), pages.map((page) => page.id));
   const making = pages.filter((page) => !page.failed && !isCurrent(page)).length;
+  const failed = pages.filter((page) => page.failed).length;
+  const good = pages.length - failed;
   const { main, other } = useWaysOut();
   const buttons = {
     share: { label: 'Share a copy', icon: <ShareIcon />, onClick: () => void send() },
@@ -98,52 +176,73 @@ function Scanner({ session }: { session: Session }) {
 
   return (
     <>
-      <input
-        ref={photos}
-        type="file"
-        accept="image/*,.heic,.heif"
-        multiple
-        hidden
-        onChange={(event) => {
-          addPhotos([...(event.target.files ?? [])], view.at === 'camera' ? view.replace : undefined);
-          event.target.value = '';
-        }}
-      />
+      {[photos, phoneCamera].map((input) => (
+        <input
+          key={input === photos ? 'photos' : 'camera'}
+          ref={input}
+          type="file"
+          accept="image/*,.heic,.heif"
+          // Android's picker for photos has no camera in it. This one is nothing else.
+          {...(input === photos ? { multiple: true } : { capture: 'environment' as const })}
+          hidden
+          onChange={(event) => {
+            addPhotos([...(event.target.files ?? [])]);
+            event.target.value = '';
+          }}
+        />
+      ))}
+      {state.notice && (
+        <Alert tone="warning" title="Not everything went well" onDismiss={() => session.dismissNotice()}>
+          {state.notice}
+        </Alert>
+      )}
+      {error && (
+        <Alert tone="danger" title="Not added" onDismiss={() => setError(null)}>
+          {error}
+        </Alert>
+      )}
 
       {!pages.length ? (
         <>
           <div className="actions">
-            <Button ref={camera} variant="primary" size="lg" leading={<CameraIcon />} onClick={() => openCameraView()}>
+            <Button ref={start} variant="primary" size="lg" leading={<CameraIcon />} onClick={openCamera}>
               Start scanning
             </Button>
-            <p className="ds-muted">Hold the camera over a page. It is taken by itself once it is sharp.</p>
+            <Button size="lg" onClick={choosePhotos}>
+              Choose photos
+            </Button>
           </div>
-          <Dropzone
-            accept="image/*,.heic,.heif"
-            multiple
-            title="Or drop photos of pages here, or"
-            hint="Pages are found, straightened and cleaned up in photos as well."
-            error={error}
-            onFiles={addPhotos}
-            onReject={(files) => setError(rejectedMessage(files, 'image'))}
-          />
+          <p className="ds-muted">Hold the camera over a page. It is taken by itself once it holds still.</p>
+          <div className="scan-drop">
+            <Dropzone
+              accept="image/*,.heic,.heif"
+              multiple
+              title="Or drop photos of pages here, or"
+              hint="Pages are found, straightened and cleaned up in photos as well."
+              onFiles={addPhotos}
+              onReject={(files) => setError(rejectedMessage(files, 'image'))}
+            />
+          </div>
         </>
       ) : (
         <>
           <div className="summary scan-summary">
             <p className="ds-num" role="status">
-              {making ? `Preparing ${plural(making, 'page')}` : [plural(pages.length, 'page'), file && formatBytes(file.size)].filter(Boolean).join(', ')}
+              {making
+                ? `Preparing ${plural(making, 'page')}`
+                : [failed ? `${good} of ${plural(pages.length, 'page')}` : plural(pages.length, 'page'), file && formatBytes(file.size)].filter(Boolean).join(', ')}
             </p>
-            <Button size="sm" variant="ghost" onClick={() => remove()}>
+            <Button size="sm" variant="ghost" leading={<CameraIcon />} onClick={startNew}>
               Start new scan
             </Button>
           </div>
 
-          <TileGrid minTileWidth="8.5rem" aria-label="Scanned pages" onDragOver={drag.onGridOver} onDrop={drag.onDrop} onDragEnd={drag.onEnd}>
+          <TileGrid className="scan-pages" minTileWidth="8.5rem" aria-label="Scanned pages" onDragOver={drag.onGridOver} onDrop={drag.onDrop} onDragEnd={drag.onEnd}>
             {pages.map((page, i) => (
               <Tile
                 key={page.id}
                 className="page-tile"
+                data-page={page.id}
                 title={`Page ${i + 1}`}
                 badges={page.failed ? <Badge tone="danger">Failed</Badge> : undefined}
                 aria-busy={!page.failed && !isCurrent(page)}
@@ -166,18 +265,13 @@ function Scanner({ session }: { session: Session }) {
             ))}
           </TileGrid>
           <div className="actions">
-            <Button leading={<CameraIcon />} onClick={() => openCameraView()}>
+            <Button leading={<CameraIcon />} onClick={openCamera}>
               Add pages
             </Button>
             <Button variant="ghost" onClick={choosePhotos}>
               Add photos
             </Button>
           </div>
-          {error && (
-            <Alert tone="danger" title="Not added" onDismiss={() => setError(null)}>
-              {error}
-            </Alert>
-          )}
 
           <div className="options">
             <Field label="File name" className="options__name">
@@ -199,13 +293,29 @@ function Scanner({ session }: { session: Session }) {
           </div>
 
           <div className="scan-out">
+            {failed > 0 && (
+              <Alert tone="danger" title={good ? `${plural(failed, 'page')} missing from the PDF` : 'No page could be made'}>
+                Open a page marked Failed to see why. Then take it again or remove it.
+              </Alert>
+            )}
             {state.problem && (
               <Alert tone="danger" title="The PDF was not made" actions={<Button size="sm" onClick={() => session.retry()}>Try again</Button>}>
                 {state.problem}
               </Alert>
             )}
             {outcome && (
-              <Alert tone={outcome.tone} title={outcome.title} onDismiss={() => setOutcome(null)}>
+              <Alert
+                tone={outcome.tone}
+                title={outcome.title}
+                onDismiss={() => setOutcome(null)}
+                actions={
+                  outcome.tone === 'success' && (
+                    <Button size="sm" onClick={startNew}>
+                      Start new scan
+                    </Button>
+                  )
+                }
+              >
                 {outcome.text}
               </Alert>
             )}
@@ -213,36 +323,49 @@ function Scanner({ session }: { session: Session }) {
               {[main, other].map(
                 (way, i) =>
                   way && (
-                    <Button key={way} size="lg" variant={i ? 'secondary' : 'primary'} leading={buttons[way].icon} loading={!file && !state.problem} disabled={!file || sharing} onClick={buttons[way].onClick}>
+                    <Button key={way} size="lg" variant={i ? 'secondary' : 'primary'} leading={buttons[way].icon} loading={!file && !state.problem && good > 0} disabled={!file || sharing} onClick={buttons[way].onClick}>
                       {buttons[way].label}
                     </Button>
                   ),
               )}
             </div>
-            <p className="ds-muted">
-              {state.unread
-                ? `Reading the text of ${plural(state.unread, 'page')}, to make it searchable. No need to wait.`
-                : state.unreadable
+            {good > 0 && (
+              <p className="ds-muted">
+                {state.unreadable
                   ? 'The text could not be read, so it can’t be searched. The pages themselves are complete.'
-                  : pages.some((page) => page.text?.lines.length)
-                    ? 'The text can be searched and copied.'
-                    : 'No text was found on these pages.'}
-              {main === 'both' && ' To keep the PDF on this device, choose Save to Files.'}
-            </p>
+                  : !state.complete
+                    ? `Reading the text${state.unread ? ` of ${plural(state.unread, 'page')}` : ''}. Until that is done, the PDF can’t be searched.`
+                    : pages.some((page) => page.text?.lines.length)
+                      ? 'The text can be searched and copied.'
+                      : 'No text was found on these pages.'}
+                {main === 'both' && ' To keep the PDF on this device, choose Save to Files.'}
+              </p>
+            )}
           </div>
           <p className="ds-muted">
-            {state.lasting ? 'These pages stay on this device, even if it reloads this page, until you start a new scan.' : 'This browser keeps nothing between visits, so save the PDF before you leave.'}
+            {state.lasting ? 'These pages are still here if this page reloads. Save the PDF to keep them.' : 'These pages are gone if this page reloads, so save the PDF before you leave.'}
           </p>
         </>
       )}
 
-      {view.at === 'camera' && (
+      {(view.at === 'camera' || (view.at === 'page' && view.from === 'camera')) && (
         <Camera
           session={session}
-          replace={view.replace}
-          onClose={() => setView({ at: 'pages' })}
+          replace={view.at === 'camera' ? view.replace : undefined}
+          paused={view.at === 'page'}
+          onTaken={(id) => {
+            if (view.at !== 'camera' || !view.replace) return;
+            offerRetake(view.replace, id);
+            setView(view.from === 'camera' ? { at: 'camera' } : { at: 'pages' });
+          }}
+          onClose={() => {
+            if (view.at !== 'camera') return;
+            if (!view.replace) setView({ at: 'pages' });
+            else setView({ at: 'page', id: view.replace, from: view.from ?? 'pages' });
+          }}
           onOpenPage={(id) => setView({ at: 'page', id, from: 'camera' })}
           onChoosePhotos={choosePhotos}
+          onUsePhoneCamera={() => phoneCamera.current?.click()}
         />
       )}
       {view.at === 'page' && (
@@ -251,10 +374,10 @@ function Scanner({ session }: { session: Session }) {
           pages={pages}
           id={view.id}
           onOpen={(id) => setView({ ...view, id })}
-          onRetake={(id) => openCameraView(id)}
+          onRetake={(id) => setView({ at: 'camera', replace: id, from: view.from })}
           onRemove={(id) => {
             remove([id]);
-            setView({ at: 'pages' });
+            setView(pages.length > 1 ? { at: view.from } : { at: 'pages' });
           }}
           onClose={() => setView({ at: view.from })}
         />
@@ -262,8 +385,6 @@ function Scanner({ session }: { session: Session }) {
     </>
   );
 }
-
-let trash: ReturnType<typeof setTimeout> | undefined;
 
 /** Which buttons get the PDF out, the likelier one first. */
 function useWaysOut(): { main: 'share' | 'save' | 'both'; other?: 'share' | 'save' } {

@@ -32,6 +32,8 @@ const contentSecurityPolicy = (): Plugin => ({
 
 const require = createRequire(import.meta.url);
 const folderOf = (name: string) => dirname(require.resolve(`${name}/package.json`));
+/** For packages that hide their package.json. */
+const folderAround = (name: string) => dirname(dirname(require.resolve(name)));
 
 /** Serves files of installed packages from this site, under `at`, for code that asks for them when it needs them. */
 const staticFiles = (at: string, list: () => Record<string, string>): Plugin => ({
@@ -60,12 +62,17 @@ const pdfjsAssets = () =>
     return Object.fromEntries(names.filter((name) => !name.includes('/quickjs')).map((name) => [name, join(root, name)]));
   });
 
+/** The licence of the code and the weights that find pages, which end up in bundles without it. */
+const scanicLicence = () => staticFiles('licenses', () => ({ 'scanic.txt': join(folderAround('scanic'), 'LICENSE') }));
+
 /** Text recognition: its worker, one engine per kind of processor, and the languages. */
 const ocrAssets = () =>
   staticFiles('ocr', () => {
     const engines = readdirSync(folderOf('tesseract.js-core')).filter((name) => name.endsWith('-lstm.wasm.js'));
     return {
       'worker.min.js': join(folderOf('tesseract.js'), 'dist/worker.min.js'),
+      'worker.min.js.LICENSE.txt': join(folderOf('tesseract.js'), 'dist/worker.min.js.LICENSE.txt'),
+      'LICENSE': join(folderOf('tesseract.js-core'), 'LICENSE'),
       ...Object.fromEntries(engines.map((name) => [name, join(folderOf('tesseract.js-core'), name)])),
       ...Object.fromEntries(
         ['ces', 'eng'].map((code) => [`${code}.traineddata.gz`, join(folderOf(`@tesseract.js-data/${code}`), `4.0.0_best_int/${code}.traineddata.gz`)]),
@@ -74,7 +81,7 @@ const ocrAssets = () =>
   });
 
 export default defineConfig({
-  plugins: [react(), contentSecurityPolicy(), pdfjsAssets(), ocrAssets()],
+  plugins: [react(), contentSecurityPolicy(), pdfjsAssets(), ocrAssets(), scanicLicence()],
   base: '/',
   worker: { format: 'es' },
 });

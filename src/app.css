@@ -170,6 +170,17 @@
   flex: 1 1 14rem;
 }
 
+/* Nothing can be dropped on a phone. */
+@media (pointer: coarse) {
+  .scan-drop {
+    display: none;
+  }
+}
+/* Someone in the middle of a scan has read the introduction, and needs the room for the pages. */
+.page:has([role='tabpanel']:not([hidden]) .scan-summary) :is(.promise, .tool > div:first-child > p) {
+  display: none;
+}
+
 /* The way out of a scan stays within reach of the thumb, however many pages there are. */
 .scan-out {
   position: sticky;
@@ -181,6 +192,13 @@
   padding-block: var(--ds-space-4) max(var(--ds-space-4), env(safe-area-inset-bottom, 0px));
   border-top: var(--ds-border-width) solid var(--ds-border-subtle);
   background: var(--ds-surface);
+}
+
+/* An Undo stays for a minute there, and must not lie on the buttons all that time. */
+@media (max-width: 720px) {
+  body:has([role='tabpanel']:not([hidden]) .scan-out) .ds-toaster {
+    inset-block: calc(var(--ds-space-9) + env(safe-area-inset-top, 0px)) auto;
+  }
 }
 
 /* Full-screen views of the scanner: the camera, and a page with its corners. Always dark, around a picture. */
@@ -238,6 +256,9 @@ html:has(.camera[open]) {
 .camera__stage > video {
   object-fit: contain;
 }
+.camera__stage > canvas[hidden] {
+  display: none;
+}
 .camera__stage > .ds-spinner,
 .camera__problem {
   position: relative;
@@ -248,6 +269,8 @@ html:has(.camera[open]) {
   display: flex;
   flex-direction: column;
   gap: var(--ds-space-4);
+  border-radius: var(--ds-radius-3);
+  background: var(--ds-surface-raised);
 }
 .camera__hint {
   position: absolute;
@@ -278,8 +301,11 @@ html:has(.camera[open]) {
   grid-column: 3;
   justify-self: end;
 }
-.camera__shutter {
+.camera__controls > .camera__shutter {
   grid-column: 2;
+  justify-self: center;
+}
+.camera__shutter {
   width: 4.75rem;
   height: 4.75rem;
   padding: 0;
@@ -349,6 +375,31 @@ html:has(.camera[open]) {
   font-size: var(--ds-text-sm);
   line-height: 1.5rem;
 }
+/* With the phone on its side, the controls go to the side too and leave the height to the picture. */
+@media (orientation: landscape) and (max-height: 32rem) {
+  .camera[open]:not(.editor) {
+    grid-template: minmax(0, 1fr) / auto minmax(0, 1fr) auto;
+  }
+  .camera:not(.editor) > .camera__bar {
+    flex-direction: column;
+    padding: var(--ds-space-4) var(--ds-space-2);
+  }
+  .camera__controls {
+    grid-template: 1fr auto 1fr / auto;
+    justify-items: center;
+    padding: var(--ds-space-5) var(--ds-space-4);
+  }
+  .camera__controls > .camera__shutter {
+    grid-area: 2 / 1;
+  }
+  .camera__controls > :last-child:not(.camera__shutter) {
+    grid-area: 3 / 1;
+    place-self: end center;
+  }
+  .scan-out {
+    position: static;
+  }
+}
 @keyframes page-in {
   from {
     opacity: 0;
@@ -382,6 +433,7 @@ html:has(.camera[open]) {
 }
 .editor__page[data-zoomed] {
   display: block;
+  justify-items: start; /* Centred, its left side could not be scrolled to. */
   overflow: auto;
 }
 .editor__page[data-zoomed] > button {
@@ -412,7 +464,6 @@ html:has(.camera[open]) {
 }
 .editor__look {
   flex: 0 1 16rem;
-  width: auto;
 }
 
 .corners {

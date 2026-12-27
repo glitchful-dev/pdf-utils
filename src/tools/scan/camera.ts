@@ -74,20 +74,22 @@ export async function setTorch(track: MediaStreamTrack, on: boolean) {
 const within = <T>(work: Promise<T>, ms: number) =>
   Promise.race([work, new Promise<never>((_, reject) => setTimeout(() => reject(new DOMException('Too slow', 'TimeoutError')), ms))]);
 
-/** The sharpest picture to be had now: a photo where that is better, or else the frame on screen. */
-export async function takePicture(video: HTMLVideoElement, track: MediaStreamTrack): Promise<ImageBitmap | Blob> {
-  const frame = await createImageBitmap(video); // First, so that a photo that fails or takes too long costs nothing.
+/**
+ * The sharpest picture to be had now: a photo where that is better, or else the frame on screen. The photo
+ * comes a moment later than the frame, so the frame goes with it in case the page is gone by then.
+ */
+export async function takePicture(video: HTMLVideoElement, track: MediaStreamTrack): Promise<{ picture: ImageBitmap | Blob; spare?: ImageBitmap }> {
+  const frame = await createImageBitmap(video);
   const Capture = (globalThis as { ImageCapture?: new (track: MediaStreamTrack) => PhotoCapture }).ImageCapture;
-  if (isApple || !Capture || frame.width * frame.height >= 8e6) return frame;
+  if (isApple || !Capture || frame.width * frame.height >= 8e6) return { picture: frame };
   try {
     const camera = new Capture(track);
     const { imageWidth, imageHeight } = await within(camera.getPhotoCapabilities(), 1500);
-    if (!imageWidth?.max || !imageHeight?.max || imageWidth.max * imageHeight.max <= frame.width * frame.height * 1.2) return frame;
+    if (!imageWidth?.max || !imageHeight?.max || imageWidth.max * imageHeight.max <= frame.width * frame.height * 1.2) return { picture: frame };
     const photo = await within(camera.takePhoto({ imageWidth: Math.min(imageWidth.max, 4032), imageHeight: Math.min(imageHeight.max, 3024) }), 4000);
-    frame.close();
-    return photo;
+    return { picture: photo, spare: frame };
   } catch {
-    return frame;
+    return { picture: frame };
   }
 }
 

@@ -21,9 +21,10 @@ keep them), and any change to a digitally signed PDF makes its signature invalid
 
 - **On a phone**, add the site to the home screen to open the scanner like an app. On an iPhone, an app opened that way asks for the camera
   each time it starts. To be asked only once, turn off "Open as Web App" when adding it, and set Camera to Allow in Safari's settings for the site.
-- **Pages are kept on the device** while a scan is unfinished, so a reload loses nothing. "Start new scan" deletes them.
-- **Text** is recognised in Czech and English. The first scan downloads about 9 MB for that and for finding pages. Without it, for example
-  offline, the PDF is complete but can't be searched.
+- **Pages are kept on the device** while a scan is unfinished, so a reload loses nothing. "Start new scan" and "Remove" delete them for good a
+  minute later, or when the page is closed. The PDF is the copy to keep: browsers clear what they store for sites that aren't visited.
+- **Text** is recognised in Czech and English. The first scan downloads about 7 MB for that, and 2 MB for finding pages. If the connection is
+  lost after the Scan tab has opened, scanning goes on, and the PDF only can't be searched. Opening the site needs a connection.
 - **Weak spots**: a page half covered by other things may need its corners set by hand, and curled or folded paper is not flattened.
 
 Pages are found by [DocCornerNet](https://github.com/mapo80/DocCornerNet-CoordClass), a small neural network, in the engine of

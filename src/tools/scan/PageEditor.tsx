@@ -1,7 +1,9 @@
 import { Button, Icon, IconButton, Menu, MenuItem, Select, Spinner } from '@glitchful-dev/ds-ui';
-import { useEffect, useRef, useState } from 'react';
+import { unzlibSync } from 'fflate';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import type { Look } from '../../lib/scan/clean';
 import type { Sheet } from '../../lib/scan/sheet';
+import { rescueFocus } from '../../ui/focus';
 import { CornersIcon, RotateRightIcon } from '../../ui/icons';
 import { Corners } from './Corners';
 import { isCurrent, type Page, type Session } from './session';
@@ -32,13 +34,37 @@ export function PageEditor({ session, pages, id, onOpen, onRetake, onRemove, onC
   const page = pages[at];
   const full = useSheet(session, page);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const box = dialog.current!;
     box.showModal();
     return () => box.close();
   }, []);
 
+  // Zoomed in on the spot that was tapped.
+  const spot = useRef({ x: 0.5, y: 0 });
+  const sheet = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = sheet.current;
+    if (!zoomed || !box) return;
+    box.scrollLeft = spot.current.x * box.scrollWidth - box.clientWidth / 2;
+    box.scrollTop = spot.current.y * box.scrollHeight - box.clientHeight / 2;
+  }, [zoomed]);
+  const zoom = (event: MouseEvent) => {
+    const box = event.currentTarget.querySelector('img')!.getBoundingClientRect();
+    // A key press has no position. Then the top left is where reading starts.
+    spot.current = event.detail ? { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height } : { x: 0, y: 0 };
+    setZoomed(!zoomed);
+  };
+
   if (!page) return null;
+  const adjust = () => {
+    session.settle(id); // Reading its text must not turn the page under someone's fingers.
+    setCornering(true);
+  };
+  const adjusted = () => {
+    setCornering(false);
+    rescueFocus(() => dialog.current?.querySelector<HTMLElement>('.editor__tools button'));
+  };
   const stale = !page.failed && !isCurrent(page);
   const title = `Page ${at + 1} of ${pages.length}`;
   const go = (to: number) => {
@@ -56,7 +82,7 @@ export function PageEditor({ session, pages, id, onOpen, onRetake, onRemove, onC
         // Menus inside send this too, for themselves.
         if (event.target !== event.currentTarget) return;
         event.preventDefault();
-        if (cornering) setCornering(false);
+        if (cornering) adjusted();
         else onClose();
       }}
     >
@@ -96,24 +122,34 @@ export function PageEditor({ session, pages, id, onOpen, onRetake, onRemove, onC
       </div>
 
       {cornering ? (
-        <Corners key={id} session={session} page={page} onDone={() => setCornering(false)} />
+        <Corners key={id} session={session} page={page} onDone={adjusted} />
       ) : (
         <>
-          <div className="editor__page" data-zoomed={zoomed || undefined} aria-busy={stale}>
+          <div ref={sheet} className="editor__page" data-zoomed={zoomed || undefined} aria-busy={stale}>
             {page.failed ? (
               <div className="camera__problem" role="alert">
                 <h2>This page could not be made</h2>
                 <p className="ds-muted">{page.failed}</p>
+                <div className="actions">
+                  {page.photo && (
+                    <Button size="lg" variant="primary" onClick={() => session.retry()}>
+                      Try again
+                    </Button>
+                  )}
+                  <Button size="lg" variant={page.photo ? 'secondary' : 'primary'} onClick={() => onRetake(id)}>
+                    Take it again
+                  </Button>
+                </div>
               </div>
             ) : page.thumb ? (
-              <button type="button" aria-label={zoomed ? 'Zoom out' : 'Zoom in'} onClick={() => setZoomed(!zoomed)}>
+              <button type="button" aria-label={zoomed ? 'Zoom out' : 'Zoom in'} onClick={zoom}>
                 <img src={full ?? page.thumb} alt={title} />
               </button>
             ) : null}
             {stale && <Spinner size="lg" label="Straightening the page" />}
           </div>
           <div className="editor__tools">
-            <Button size="lg" variant="ghost" leading={<CornersIcon />} aria-label="Adjust corners" disabled={!page.photo} onClick={() => setCornering(true)}>
+            <Button size="lg" variant="ghost" leading={<CornersIcon />} aria-label="Adjust corners" disabled={!page.photo} onClick={adjust}>
               Corners
             </Button>
             <Button size="lg" variant="ghost" leading={<RotateRightIcon />} disabled={!page.photo} onClick={() => session.rotate(id)}>
@@ -125,7 +161,9 @@ export function PageEditor({ session, pages, id, onOpen, onRetake, onRemove, onC
             <IconButton size="lg" label="Remove page" onClick={() => onRemove(id)}>
               <Icon name="trash" />
             </IconButton>
-            <Select className="editor__look" aria-label="Look of this page" value={page.look} options={LOOKS} onChange={(event) => session.setLook(event.target.value as Look, id)} />
+            <div className="editor__look">
+              <Select aria-label="Look of this page" value={page.look} options={LOOKS} onChange={(event) => session.setLook(event.target.value as Look, id)} />
+            </div>
           </div>
         </>
       )}
@@ -153,7 +191,9 @@ function useSheet(session: Session, page: Page | undefined): string | undefined 
       .catch(() => {}); // The small picture stays.
     return () => {
       gone = true;
-      if (url) URL.revokeObjectURL(url);
+      if (!url) return;
+      URL.revokeObjectURL(url);
+      setShown(undefined);
     };
   }, [session, id, key]);
   return shown && shown.key === key ? shown.url : undefined;
@@ -161,7 +201,7 @@ function useSheet(session: Session, page: Page | undefined): string | undefined 
 
 async function picture({ kind, bytes, width, height }: Sheet): Promise<Blob | null> {
   if (kind !== 'bits') return new Blob([bytes], { type: `image/${kind}` });
-  const bits = new Uint8Array(bytes);
+  const bits = unzlibSync(new Uint8Array(bytes));
   const stride = Math.ceil(width / 8);
   const image = new ImageData(width, height);
   const pixels = new Uint32Array(image.data.buffer);

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FULL, type Quad } from '../src/lib/scan/geometry';
 import { dateName, fileName, Session, type BuildPage, type Helpers } from '../src/tools/scan/session';
-import { inMemory } from '../src/tools/scan/vault';
+import { inMemory, type Vault } from '../src/tools/scan/vault';
 
 const quad: Quad = [{ x: 0.1, y: 0.1 }, { x: 0.9, y: 0.1 }, { x: 0.9, y: 0.9 }, { x: 0.1, y: 0.9 }];
 const bytes = (n: number) => new Uint8Array(n).buffer as ArrayBuffer;
@@ -50,12 +50,13 @@ describe('a scan', () => {
     });
     session.add(picture());
     await until(() => !!session.get().file);
-    expect(session.get().unread).toBe(1);
+    expect(session.get()).toMatchObject({ unread: 1, complete: false });
     expect(built.at(-1)!.pages[0].text).toBeUndefined();
     finishReading();
     await until(() => !session.get().unread);
     expect(session.get().file).not.toBeNull();
     await settled();
+    await until(() => session.get().complete);
     expect(built).toHaveLength(2);
   });
 
@@ -123,6 +124,86 @@ describe('a scan', () => {
     expect(session.get()).toMatchObject({ pages: [], name: 'Scan 2026-12-27', file: null });
     undoAll();
     expect(session.get()).toMatchObject({ name: 'Lease', pages: [{}, {}, {}] });
+  });
+
+  it('takes the photos of pages that were removed too soon, in case they come back', async () => {
+    const { session, settled } = setup();
+    session.add(picture());
+    session.add(picture());
+    session.remove()();
+    await settled();
+    expect(session.get().pages).toHaveLength(2);
+    expect(session.intake).toBe(0);
+  });
+
+  it('leaves a page as it was when it can’t be taken again', async () => {
+    let broken = false;
+    const base = setup();
+    const { session, settled, until } = setup({ take: async (...args) => (broken ? Promise.reject(new Error('broken')) : base.helpers.take(...args)) });
+    const ids = [1, 2].map(() => session.add(picture()));
+    await settled();
+    broken = true;
+    session.add(picture(), ids[0]);
+    expect(session.get().pages[0].id).not.toBe(ids[0]);
+    await until(() => session.get().pages[0].id === ids[0]);
+    expect(session.get().notice).toMatch(/left as it was/);
+    await settled();
+    expect(session.get().file).not.toBeNull();
+  });
+
+  it('can undo taking a page again', async () => {
+    const { session, settled } = setup();
+    const id = session.add(picture());
+    await settled();
+    const again = session.add(picture(), id);
+    await settled();
+    session.bringBack(id, again);
+    expect(session.get().pages.map((p) => p.id)).toEqual([id]);
+    await settled();
+  });
+
+  it('goes on after the store failed for a while', async () => {
+    const good = inMemory();
+    let down = false;
+    const vault: Vault = { ...good, lasting: true, put: (...a) => (down ? Promise.reject(new Error('down')) : good.put(...a)), drop: (...a) => (down ? Promise.reject(new Error('down')) : good.drop(...a)) };
+    const { session, settled, until, built } = setup({ vault });
+    const first = session.add(picture());
+    await settled();
+    down = true;
+    const lost = session.add(picture());
+    session.remove([first])();
+    session.emptyTrash();
+    await until(() => !!session.get().pages.find((p) => p.id === lost)?.failed);
+    down = false;
+    session.retry();
+    session.add(picture());
+    await until(() => built.at(-1)?.pages.length === 2 && !!session.get().file);
+    expect(session.get().pages.find((p) => p.id === lost)?.failed).toBeTruthy();
+  });
+
+  it('writes nothing over a scan it could not open', async () => {
+    const good = inMemory();
+    const first = setup({ vault: good });
+    first.session.add(picture());
+    await first.settled();
+    const before = JSON.stringify(await good.loadNotes());
+    const second = setup({ vault: { ...good, loadNotes: () => Promise.reject(new Error('unreadable')) } });
+    await second.session.restore();
+    expect(second.session.get()).toMatchObject({ ready: true, lasting: false, notice: expect.stringMatching(/could not be opened/) });
+    second.session.add(picture());
+    await second.settled();
+    expect(JSON.stringify(await good.loadNotes())).toBe(before);
+  });
+
+  it('catches up on text once it can be read again', async () => {
+    let offline = true;
+    const { session, until, settled } = setup({ read: async () => (offline ? Promise.reject(new Error('offline')) : { text: text('word'), turns: 0 }) });
+    session.add(picture());
+    await until(() => session.get().unreadable);
+    offline = false;
+    session.add(picture());
+    await settled();
+    expect(session.get()).toMatchObject({ unreadable: false, unread: 0 });
   });
 
   it('replaces a page in its place and keeps its look', async () => {
