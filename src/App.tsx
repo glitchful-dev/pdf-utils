@@ -1,28 +1,80 @@
-import { PdfMerger } from './tools/PdfMerger';
+import { AppShell, Icon, IconButton, Tab, TabList, TabPanel, Tabs, Toaster, useTheme } from '@glitchful-dev/ds-ui';
+import { useEffect, useState } from 'react';
+import { Images } from './tools/Images';
+import { Merge } from './tools/Merge';
+import { Pages } from './tools/Pages';
+import { Password } from './tools/Password';
+
+const TOOLS = [
+  { id: 'merge', tab: 'Merge', title: 'Merge PDFs', about: 'Join two or more PDFs into one. Bookmarks, links and form fields are kept.', Tool: Merge },
+  { id: 'pages', tab: 'Pages', title: 'Arrange pages', about: 'Reorder, rotate, remove, extract or split the pages of a PDF.', Tool: Pages },
+  { id: 'images', tab: 'Images', title: 'Images to PDF', about: 'Put photos, scans and screenshots into one PDF.', Tool: Images },
+  { id: 'password', tab: 'Password', title: 'Add or remove a password', about: 'Lock a PDF with a password, or save an unlocked copy of one you can open.', Tool: Password },
+];
+
+const fromHash = () => TOOLS.find((t) => `#${t.id}` === location.hash)?.id ?? TOOLS[0].id;
 
 export function App() {
+  const [tool, setTool] = useState(fromHash);
+  const { effective, setChoice } = useTheme();
+  const other = effective === 'dark' ? 'light' : 'dark';
+
+  useEffect(() => {
+    const follow = () => setTool(fromHash());
+    window.addEventListener('hashchange', follow);
+    return () => window.removeEventListener('hashchange', follow);
+  }, []);
+
   return (
-    <div className="app">
-      <header>
-        <h1>PDF Utils</h1>
-        <p>Free, browser-only PDF tools. Your files never leave your device.</p>
-      </header>
-      <main>
-        <PdfMerger />
-      </main>
-      <footer>
-        <p>
-          Open source on{' '}
-          <a
-            href="https://github.com/glitchful-dev/pdf-utils"
-            target="_blank"
-            rel="noreferrer"
-          >
-            GitHub
-          </a>
-          .
+    <AppShell
+      header={
+        <>
+          <img className="logo" src="/favicon.svg" alt="" />
+          <h1 className="app-title">PDF Utils</h1>
+          <span className="ds-spacer" />
+          <IconButton label={`Switch to ${other} theme`} onClick={() => setChoice(other)}>
+            <Icon name={effective === 'dark' ? 'sun' : 'moon'} />
+          </IconButton>
+        </>
+      }
+    >
+      <div className="page">
+        <p className="promise">
+          <strong>Your files never leave this device.</strong> Everything happens in the browser: nothing is uploaded, and there is no server to
+          upload to.
         </p>
-      </footer>
-    </div>
+        <Tabs
+          value={tool}
+          keepMounted
+          onValueChange={(next) => {
+            setTool(next);
+            history.replaceState(null, '', `#${next}`);
+          }}
+        >
+          <TabList aria-label="Tools">
+            {TOOLS.map(({ id, tab }) => (
+              <Tab key={id} value={id}>
+                {tab}
+              </Tab>
+            ))}
+          </TabList>
+          {TOOLS.map(({ id, title, about, Tool }) => (
+            <TabPanel key={id} value={id}>
+              <section className="tool" aria-labelledby={`${id}-title`}>
+                <div>
+                  <h2 id={`${id}-title`}>{title}</h2>
+                  <p className="ds-muted">{about}</p>
+                </div>
+                <Tool />
+              </section>
+            </TabPanel>
+          ))}
+        </Tabs>
+        <footer className="footer ds-muted">
+          Open source on <a href="https://github.com/glitchful-dev/pdf-utils">GitHub</a>
+        </footer>
+      </div>
+      <Toaster />
+    </AppShell>
   );
 }
