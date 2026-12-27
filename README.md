@@ -1,6 +1,6 @@
 # pdf-utils
 
-Browser-only PDF utilities, deployed at <https://pdf-utils.glitchful.dev>.
+Browser-only PDF utilities, deployed at <https://pdf.glitchful.dev>.
 
 Everything happens in the browser. Files are never uploaded, and there is no server. The built page also carries a
 content security policy that lets it connect only to its own origin, so the browser itself blocks anything else, in the
@@ -60,5 +60,5 @@ Pushes to `main` are built and deployed to GitHub Pages by `.github/workflows/de
 To finish wiring up the custom domain:
 
 1. In the repo: **Settings → Pages → Source = GitHub Actions**.
-2. Confirm **Settings → Pages → Custom domain** is set to `pdf-utils.glitchful.dev` (the `public/CNAME` file ships this with each build).
-3. DNS: `CNAME pdf-utils → glitchful-dev.github.io.`
+2. Confirm **Settings → Pages → Custom domain** is set to `pdf.glitchful.dev` (the `public/CNAME` file ships this with each build).
+3. DNS: `CNAME pdf → glitchful-dev.github.io.`
