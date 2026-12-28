@@ -649,8 +649,24 @@ html:has(.camera[open]) {
   gap: var(--ds-space-2);
   padding: var(--ds-space-4);
 }
+/* One row of them on any phone, so the label goes under the icon. */
+.editor__tools > .editor__tool {
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--ds-space-1);
+  min-width: 4.25rem;
+  max-width: 6.5rem;
+  height: 3.25rem;
+  padding: 0;
+  font-size: var(--ds-text-sm);
+}
 .editor__look {
   flex: 0 1 16rem;
+}
+@media (max-width: 30rem) {
+  .editor__look {
+    flex-basis: 100%;
+  }
 }
 
 .corners {

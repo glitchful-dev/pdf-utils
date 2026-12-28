@@ -5,7 +5,7 @@ import type { Look } from '../../lib/scan/clean';
 import type { Sheet } from '../../lib/scan/sheet';
 import { DialogToasts } from '../../ui/DialogToasts';
 import { rescueFocus } from '../../ui/focus';
-import { CornersIcon, RotateRightIcon } from '../../ui/icons';
+import { CameraIcon, CornersIcon, RotateRightIcon } from '../../ui/icons';
 import { Corners } from './Corners';
 import { Pager, type PagerHandle } from './Pager';
 import type { Page, Session } from './session';
@@ -143,16 +143,16 @@ export function PageEditor({ session, pages, id, from, cornering, onOpen, onCorn
             <DialogToasts />
           </div>
           <div className="editor__tools">
-            <Button size="lg" variant="ghost" leading={<CornersIcon />} aria-label="Adjust corners" disabled={!page.photo} onClick={onCorners}>
+            <Button className="editor__tool" variant="ghost" leading={<CornersIcon />} aria-label="Adjust corners" disabled={!page.photo} onClick={onCorners}>
               Corners
             </Button>
-            <Button size="lg" variant="ghost" leading={<RotateRightIcon />} disabled={!page.photo} onClick={() => session.rotate(id)}>
+            <Button className="editor__tool" variant="ghost" leading={<RotateRightIcon />} disabled={!page.photo} onClick={() => session.rotate(id)}>
               Rotate
             </Button>
-            <Button size="lg" variant="ghost" onClick={onRetake}>
+            <Button className="editor__tool" variant="ghost" leading={<CameraIcon />} onClick={onRetake}>
               Retake
             </Button>
-            <Button size="lg" variant="ghost" leading={<Icon name="trash" />} onClick={() => void remove()}>
+            <Button className="editor__tool" variant="ghost" leading={<Icon name="trash" />} onClick={() => void remove()}>
               Remove
             </Button>
             <div className="editor__look">

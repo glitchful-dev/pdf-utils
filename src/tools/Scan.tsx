@@ -1,5 +1,6 @@
 import { Alert, Badge, Button, dismissToast, Dropzone, Field, Icon, IconButton, Input, Select, Spinner, Tile, TileGrid, toast, toastStore } from '@glitchful-dev/ds-ui';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
+import { flushSync } from 'react-dom';
 import type { Look } from '../lib/scan/clean';
 import type { Paper } from '../lib/scan/pdf';
 import { formatBytes, plural } from '../lib/format';
@@ -86,8 +87,8 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
   // A page that could not be taken again gives way to the old one, also while someone is looking at it.
   const lost = (view.at === 'page' || view.at === 'corners') && !pages.some((page) => page.id === view.id);
   useEffect(() => {
-    if (lost) setView((now) => ('id' in now ? { at: now.from } : now));
-  }, [lost]);
+    if (lost) setView((now) => ('id' in now && !session.get().pages.some((page) => page.id === now.id) ? { at: now.from } : now));
+  }, [lost, session]);
 
   // What had the focus went away with the view, so carry on from where it leads.
   const before = useRef(view);
@@ -168,10 +169,11 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
     setView(view.from === 'camera' ? { at: 'camera' } : { at: 'page', id: taken, from: 'pages' });
   };
   const remove = (ids?: string[]) => {
+    // Moves on before the page goes. The list of pages is drawn at once when it changes, and the view would still show the one that is gone.
+    if (ids) flushSync(() => setView((now) => afterRemoval(now, pages.map((page) => page.id), ids)));
     const undo = session.remove(ids);
     setOutcome(null);
     offerUndo(ids ? `Removed page ${numberOf(ids[0])}` : `Removed ${plural(pages.length, 'page')}`, undo, ids?.length ?? pages.length, ids?.[0]);
-    if (ids) setView((now) => afterRemoval(now, pages.map((page) => page.id), ids));
   };
   const startNew = () => {
     remove();
