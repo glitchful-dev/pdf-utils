@@ -6,13 +6,14 @@ import { Pages } from './tools/Pages';
 import { Password } from './tools/Password';
 import { Scan } from './tools/Scan';
 
-type Entry = { id: string; tab: string; title: string; about: string; Tool: ComponentType<{ active: boolean }> };
+type Entry = { id: string; tab: string; title: string; about: string; Tool: ComponentType<{ active: boolean; asked: boolean }> };
 
+// The first one opens when the address names none.
 const TOOLS: Entry[] = [
+  { id: 'scan', tab: 'Scan', title: 'Scan to PDF', about: 'Take pictures of paper pages. Each one is found, straightened and cleaned up, and becomes a page of a PDF you can search.', Tool: Scan },
   { id: 'merge', tab: 'Merge', title: 'Merge PDFs', about: 'Join two or more PDFs into one. Bookmarks, links and form fields are kept.', Tool: Merge },
   { id: 'pages', tab: 'Pages', title: 'Arrange pages', about: 'Reorder, rotate, remove, extract or split the pages of a PDF.', Tool: Pages },
   { id: 'images', tab: 'Images', title: 'Images to PDF', about: 'Put photos, scans and screenshots into one PDF.', Tool: Images },
-  { id: 'scan', tab: 'Scan', title: 'Scan to PDF', about: 'Take pictures of paper pages. Each one is found, straightened and cleaned up, and becomes a page of a PDF you can search.', Tool: Scan },
   { id: 'password', tab: 'Password', title: 'Add or remove a password', about: 'Lock a PDF with a password, or save an unlocked copy of one you can open.', Tool: Password },
 ];
 
@@ -20,6 +21,8 @@ const fromHash = () => TOOLS.find((t) => `#${t.id}` === location.hash)?.id ?? TO
 
 export function App() {
   const [tool, setTool] = useState(fromHash);
+  /** Whether someone chose this tool, or it is just what the site opens with. */
+  const [asked, setAsked] = useState(() => location.hash === `#${tool}`);
   const { effective, setChoice } = useTheme();
   const other = effective === 'dark' ? 'light' : 'dark';
 
@@ -29,7 +32,10 @@ export function App() {
   }, [tool]);
 
   useEffect(() => {
-    const follow = () => setTool(fromHash());
+    const follow = () => {
+      setTool(fromHash());
+      setAsked(true);
+    };
     window.addEventListener('hashchange', follow);
     return () => window.removeEventListener('hashchange', follow);
   }, []);
@@ -57,6 +63,7 @@ export function App() {
           keepMounted
           onValueChange={(next) => {
             setTool(next);
+            setAsked(true);
             history.replaceState(null, '', `#${next}`);
           }}
         >
@@ -74,7 +81,7 @@ export function App() {
                   <h2 id={`${id}-title`}>{title}</h2>
                   <p className="ds-muted">{about}</p>
                 </div>
-                <Tool active={tool === id} />
+                <Tool active={tool === id} asked={asked} />
               </section>
             </TabPanel>
           ))}

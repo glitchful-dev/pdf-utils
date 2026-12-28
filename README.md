@@ -8,9 +8,9 @@ page and in its workers.
 
 ## Tools
 
+- **Scan**: photograph paper pages and get a clean, searchable PDF to save or share. The page is outlined live, taken by itself once it holds still, straightened, and freed of shadows. Corners, order and looks can be changed afterwards, and photos work as well as the camera.
 - **Merge**: join PDFs in any order. Links, bookmarks, form fields and layers are kept. Locked files can be unlocked on the spot; damaged ones are named and left out.
 - **Pages**: see the pages of a PDF, then reorder, rotate, remove, extract or split them. Nothing of a removed page stays in the new file.
-- **Scan**: photograph paper pages and get a clean, searchable PDF to save or share. The page is outlined live, taken by itself once it holds still, straightened, and freed of shadows. Corners, order and looks can be changed afterwards, and photos work as well as the camera.
 - **Images**: turn photos, scans and screenshots into one PDF, the right way up and without their location and camera details.
 - **Password**: add a password (AES-256), or remove one you know.
 
@@ -19,6 +19,8 @@ keep them), and any change to a digitally signed PDF makes its signature invalid
 
 ## Scanning
 
+- **The pages lie in a row, with the camera at its end.** Swipe sideways to move along it, down to close what is open. In the camera, swipe a small
+  page off the row to remove it, or tap it to look at it. Everything that is removed can be brought back for a minute.
 - **On a phone**, add the site to the home screen to open the scanner like an app. On an iPhone, an app opened that way asks for the camera
   each time it starts. To be asked only once, turn off "Open as Web App" when adding it, and set Camera to Allow in Safari's settings for the site.
 - **Pages are kept on the device** while a scan is unfinished, so a reload loses nothing. "Start new scan" and "Remove" delete them for good a

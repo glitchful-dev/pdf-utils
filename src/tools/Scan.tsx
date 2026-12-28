@@ -1,5 +1,5 @@
-import { Alert, Badge, Button, dismissToast, Dropzone, Field, Icon, Input, Select, Spinner, Tile, TileGrid, toast, toastStore } from '@glitchful-dev/ds-ui';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
+import { Alert, Badge, Button, dismissToast, Dropzone, Field, Icon, IconButton, Input, Select, Spinner, Tile, TileGrid, toast, toastStore } from '@glitchful-dev/ds-ui';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
 import type { Look } from '../lib/scan/clean';
 import type { Paper } from '../lib/scan/pdf';
 import { formatBytes, plural } from '../lib/format';
@@ -10,9 +10,11 @@ import { CameraIcon, ShareIcon } from '../ui/icons';
 import { canShare, share } from '../ui/share';
 import { Camera } from './scan/Camera';
 import { isApple, isInstalled } from './scan/camera';
-import { currentSession, onTakenOver } from './scan/current';
+import { currentSession, onTakenOver, warmUp } from './scan/current';
 import { LOOKS, PageEditor } from './scan/PageEditor';
 import { fileName, isCurrent, type Session } from './scan/session';
+import { afterRemoval, behind, depth, hasCamera, type From, type View } from './scan/views';
+import { useBack } from '../ui/useBack';
 
 const PAPERS: { value: Paper; label: string }[] = [
   { value: 'auto', label: 'Match the paper' },
@@ -20,17 +22,22 @@ const PAPERS: { value: Paper; label: string }[] = [
   { value: 'letter', label: 'US Letter' },
 ];
 
-export function Scan({ active }: { active: boolean }) {
+const isPhone = () => matchMedia('(pointer: coarse)').matches;
+
+export function Scan({ active, asked }: { active: boolean; asked: boolean }) {
   const [session, setSession] = useState<Session | null>(null);
   const [elsewhere, setElsewhere] = useState(false);
-  const open = useCallback(() => {
-    setElsewhere(false);
-    void currentSession().then(setSession);
+  const open = useCallback(async (insist: boolean) => {
+    const mine = await currentSession(insist);
+    setSession(mine);
+    setElsewhere(!mine);
   }, []);
-  // An unfinished scan takes some work to bring back, so not before someone looks here.
+  // The site opens with this tool, also for those who came for another one. So unless it was asked for, it neither
+  // takes the scan from another tab, nor loads the megabytes it needs on a computer.
   useEffect(() => {
-    if (active) open();
-  }, [active, open]);
+    if (!active) return;
+    void open(asked).then(() => (asked || isPhone()) && warmUp());
+  }, [active, asked, open]);
   useEffect(
     () =>
       onTakenOver(() => {
@@ -41,7 +48,7 @@ export function Scan({ active }: { active: boolean }) {
   );
   if (elsewhere) {
     return (
-      <Alert tone="info" title="The scan is open in another tab" actions={<Button size="sm" onClick={open}>Continue here</Button>}>
+      <Alert tone="info" title="The scan is open in another tab" actions={<Button size="sm" onClick={() => void open(true)}>Continue here</Button>}>
         Its pages can only change in one place at a time.
       </Alert>
     );
@@ -49,9 +56,6 @@ export function Scan({ active }: { active: boolean }) {
   return session && <Scanner session={session} active={active} />;
 }
 
-/** A page opened from the camera goes back there, and the camera waits behind it. */
-type From = 'pages' | 'camera';
-type View = { at: 'pages' } | { at: 'camera'; replace?: string; from?: From } | { at: 'page'; id: string; from: From };
 type Outcome = { tone: 'success' | 'danger'; title: string; text: string };
 
 /** How long a removed page can be brought back. It is private too, so it doesn't stay on the device for longer. */
@@ -75,27 +79,14 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
     if (!active) setView({ at: 'pages' });
   }, [active]);
 
-  // In a browser tab, going back closes what is open instead of leaving the site. Before the camera starts, because
-  // an iPhone has been known to ask for it again when the address changes. An installed app has nothing to go back to.
-  const covered = view.at !== 'pages';
-  useLayoutEffect(() => {
-    if (!covered || isInstalled()) return;
-    const mark = `${Date.now()} ${Math.random()}`; // Not to be taken for one that a reload left behind.
-    history.pushState({ scan: mark }, '');
-    const back = () => {
-      if (history.state?.scan !== mark) setView({ at: 'pages' });
-    };
-    window.addEventListener('popstate', back);
-    return () => {
-      window.removeEventListener('popstate', back);
-      if (history.state?.scan === mark) history.back();
-    };
-  }, [covered]);
+  const back = () => setView(behind);
+  // An app on the home screen has nothing to go back to.
+  useBack(depth(view), back, !isInstalled());
 
   // A page that could not be taken again gives way to the old one, also while someone is looking at it.
-  const lost = view.at === 'page' && !pages.some((page) => page.id === view.id);
+  const lost = (view.at === 'page' || view.at === 'corners') && !pages.some((page) => page.id === view.id);
   useEffect(() => {
-    if (lost) setView((now) => (now.at === 'page' ? { at: now.from } : now));
+    if (lost) setView((now) => ('id' in now ? { at: now.from } : now));
   }, [lost]);
 
   // What had the focus went away with the view, so carry on from where it leads.
@@ -104,40 +95,58 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
     const from = before.current;
     before.current = view;
     if (view.at !== 'pages' || from.at === 'pages') return;
-    const page = from.at === 'page' ? `[data-page="${from.id}"] button` : '';
+    const page = 'id' in from ? `[data-page="${from.id}"] button` : '';
     rescueFocus(() => (page && document.querySelector<HTMLElement>(page)) || document.querySelector<HTMLElement>('.scan-pages button') || start.current);
   }, [view]);
 
-  const choosePhotos = () => photos.current?.click();
+  const thenLeave = useRef(false);
+  /** `leave` closes the camera when there are photos, because it doesn't work. Otherwise scanning goes on. */
+  const choosePhotos = (leave = false) => {
+    thenLeave.current = leave;
+    photos.current?.click();
+  };
   const addPhotos = (files: Iterable<File>) => {
-    const replace = view.at === 'camera' ? view.replace : undefined;
+    const replace = view.at === 'retake' ? view : undefined;
     setError(null);
     setOutcome(null);
+    let wrong = false;
+    warmUp();
     for (const each of files) {
       if (!each.type.startsWith('image/') && !/\.hei[cf]$/i.test(each.name)) {
         setError(rejectedMessage([each], 'image'));
+        wrong = true;
         continue;
       }
-      const id = session.add(each, replace);
-      if (replace) {
-        offerRetake(replace, id);
-        break;
-      }
+      const id = session.add(each, replace?.id);
+      if (replace) return retaken(replace, id);
     }
-    setView({ at: 'pages' });
+    // From the camera, they join the row there and scanning goes on. The message about a wrong file is on the page.
+    if (wrong || thenLeave.current) setView({ at: 'pages' });
   };
   const openCamera = () => {
+    warmUp();
     setOutcome(null);
     setView({ at: 'camera' });
   };
 
   /** One message for everything taken away lately. Its Undo goes back step by step, or pages would end up out of order. */
-  const undos = useRef<(() => void)[]>([]);
-  const offerUndo = (title: string, undo: () => void) => {
+  const undos = useRef<{ undo: () => void; back?: string; removed: number }[]>([]);
+  const offerUndo = (title: string, undo: () => void, removed: number, back?: string) => {
     if (!toastStore.getToasts().some((each) => each.id === UNDO)) undos.current = [];
-    undos.current.push(undo);
-    const goBack = () => undos.current.splice(0).reverse().forEach((each) => each());
-    toast({ id: UNDO, title, duration: REGRET, action: { label: undos.current.length > 1 ? 'Undo all' : 'Undo', onClick: goBack } });
+    undos.current.push({ undo, back, removed });
+    const many = undos.current.length > 1;
+    const all = undos.current.every((each) => each.removed) ? `Removed ${plural(undos.current.reduce((sum, each) => sum + each.removed, 0), 'page')}` : `${undos.current.length} changes to the pages`;
+    const goBack = () => {
+      const all = undos.current.splice(0).reverse();
+      all.forEach((each) => each.undo());
+      // Whoever is looking at a page wants to see the one that came back.
+      const id = all.at(-1)?.back;
+      if (id) setView((now) => (now.at === 'page' ? { ...now, id } : now));
+    };
+    toast({ id: UNDO, title: many ? all : title, duration: REGRET, action: { label: many ? 'Undo all' : 'Undo', onClick: goBack } });
+    keepAWhile();
+  };
+  const keepAWhile = () => {
     clearTimeout(emptying);
     emptying = setTimeout(emptyTrash, REGRET);
   };
@@ -151,11 +160,18 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
     window.addEventListener('pagehide', emptyTrash);
     return () => window.removeEventListener('pagehide', emptyTrash);
   }, [emptyTrash]);
-  const offerRetake = (old: string, taken: string) => offerUndo(`Took page ${pages.findIndex((page) => page.id === old) + 1} again`, () => session.bringBack(old, taken));
+  const numberOf = (id: string) => pages.findIndex((page) => page.id === id) + 1;
+  const retaken = (view: { id: string; from: From }, taken: string) => {
+    const number = session.get().pages.findIndex((page) => page.id === taken) + 1;
+    offerUndo(`Took page ${number} again`, () => session.bringBack(view.id, taken), 0, view.id);
+    // On with the scan, or a look at how the new one came out.
+    setView(view.from === 'camera' ? { at: 'camera' } : { at: 'page', id: taken, from: 'pages' });
+  };
   const remove = (ids?: string[]) => {
     const undo = session.remove(ids);
     setOutcome(null);
-    offerUndo(ids ? `Removed page ${pages.findIndex((page) => page.id === ids[0]) + 1}` : `Removed ${plural(pages.length, 'page')}`, undo);
+    offerUndo(ids ? `Removed page ${numberOf(ids[0])}` : `Removed ${plural(pages.length, 'page')}`, undo, ids?.length ?? pages.length, ids?.[0]);
+    if (ids) setView((now) => afterRemoval(now, pages.map((page) => page.id), ids));
   };
   const startNew = () => {
     remove();
@@ -223,11 +239,14 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
             <Button ref={start} variant="primary" size="lg" leading={<CameraIcon />} onClick={openCamera}>
               Start scanning
             </Button>
-            <Button size="lg" onClick={choosePhotos}>
+            <Button size="lg" onClick={() => choosePhotos()}>
               Choose photos
             </Button>
           </div>
-          <p className="ds-muted">Hold the camera over a page. It is taken by itself once it holds still.</p>
+          <p className="ds-muted">
+            Hold the camera over a page. It is taken by itself once it holds still.
+            {!isPhone() && ` A phone does this best: open ${location.host} there.`}
+          </p>
           <div className="scan-drop">
             <Dropzone
               accept="image/*,.heic,.heif"
@@ -259,7 +278,22 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
                 className="page-tile"
                 data-page={page.id}
                 title={`Page ${i + 1}`}
-                badges={page.failed ? <Badge tone="danger">Failed</Badge> : undefined}
+                badges={
+                  <>
+                    {page.failed && <Badge tone="danger">Failed</Badge>}
+                    <IconButton
+                      size="sm"
+                      variant="secondary"
+                      label={`Remove page ${i + 1}`}
+                      onClick={() => {
+                        remove([page.id]);
+                        rescueFocus(() => document.querySelectorAll<HTMLElement>('.scan-pages .page-tile .ds-tile__main')[Math.min(i, pages.length - 2)] ?? start.current);
+                      }}
+                    >
+                      <Icon name="x" />
+                    </IconButton>
+                  </>
+                }
                 aria-busy={!page.failed && !isCurrent(page)}
                 media={
                   page.thumb ? (
@@ -283,7 +317,7 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
             <Button leading={<CameraIcon />} onClick={openCamera}>
               Add pages
             </Button>
-            <Button variant="ghost" onClick={choosePhotos}>
+            <Button variant="ghost" onClick={() => choosePhotos()}>
               Add photos
             </Button>
           </div>
@@ -363,38 +397,38 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
         </>
       )}
 
-      {(view.at === 'camera' || (view.at === 'page' && view.from === 'camera')) && (
+      {hasCamera(view) && (
         <Camera
           session={session}
-          replace={view.at === 'camera' ? view.replace : undefined}
-          paused={view.at === 'page'}
-          onTaken={(id) => {
-            if (view.at !== 'camera' || !view.replace) return;
-            offerRetake(view.replace, id);
-            setView(view.from === 'camera' ? { at: 'camera' } : { at: 'pages' });
-          }}
-          onClose={() => {
-            if (view.at !== 'camera') return;
-            if (!view.replace) setView({ at: 'pages' });
-            else setView({ at: 'page', id: view.replace, from: view.from ?? 'pages' });
-          }}
+          replace={view.at === 'retake' ? view.id : undefined}
+          paused={view.at === 'page' || view.at === 'corners'}
+          onTaken={(id) => view.at === 'retake' && retaken(view, id)}
+          onClose={back}
           onOpenPage={(id) => setView({ at: 'page', id, from: 'camera' })}
+          onRemove={(id) => remove([id])}
+          onUndo={(id) => {
+            session.remove([id]);
+            keepAWhile();
+          }}
           onChoosePhotos={choosePhotos}
-          onUsePhoneCamera={() => phoneCamera.current?.click()}
+          onUsePhoneCamera={() => {
+            thenLeave.current = true;
+            phoneCamera.current?.click();
+          }}
         />
       )}
-      {view.at === 'page' && (
+      {(view.at === 'page' || view.at === 'corners') && (
         <PageEditor
           session={session}
           pages={pages}
           id={view.id}
-          onOpen={(id) => setView({ ...view, id })}
-          onRetake={(id) => setView({ at: 'camera', replace: id, from: view.from })}
-          onRemove={(id) => {
-            remove([id]);
-            setView(pages.length > 1 ? { at: view.from } : { at: 'pages' });
-          }}
-          onClose={() => setView({ at: view.from })}
+          from={view.from}
+          cornering={view.at === 'corners'}
+          onOpen={(id) => setView({ ...view, at: 'page', id })}
+          onCorners={() => setView({ ...view, at: 'corners' })}
+          onRetake={() => setView({ ...view, at: 'retake' })}
+          onRemove={() => remove([view.id])}
+          onBack={back}
         />
       )}
     </>

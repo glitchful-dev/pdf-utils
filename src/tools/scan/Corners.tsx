@@ -24,7 +24,7 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
   const [quad, setQuad] = useState<Quad>(() => turnQuad(page.quad, page.turns));
   const [held, setHeld] = useState<number | null>(null);
   const [searching, setSearching] = useState<'idle' | 'busy' | 'nothing'>('idle');
-  const grab = useRef<{ from: Point; quad: Quad } | null>(null);
+  const grab = useRef<{ which: number; from: Point; quad: Quad } | null>(null);
 
   const { id } = page;
   // As it was when this opened. Reading the text may turn the page meanwhile, which must not move it under a finger.
@@ -120,14 +120,25 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
     if (isConvex(next)) setQuad(next);
   };
 
-  const onPointerDown = (which: number) => (event: PointerEvent<HTMLElement>) => {
+  /** The nearest handle to where a finger came down. Nobody hits a corner exactly, so the whole photo takes hold of one. */
+  const nearest = (event: PointerEvent) => {
+    const place = stage.current!.getBoundingClientRect();
+    const finger = { x: event.clientX - place.left - box.x, y: event.clientY - place.top - box.y };
+    // An edge has to be closer than a corner to be meant, or the corners next to it would be hard to get.
+    const far = spots.map((spot, i) => distance(spot, finger) * (i > 3 ? 1.6 : 1));
+    return far.indexOf(Math.min(...far));
+  };
+  const onPointerDown = (event: PointerEvent<HTMLElement>) => {
+    if (!picture || !event.isPrimary || event.button !== 0) return;
+    const which = nearest(event);
     event.currentTarget.setPointerCapture(event.pointerId);
-    grab.current = { from: { x: event.clientX, y: event.clientY }, quad };
+    stage.current!.querySelectorAll<HTMLElement>('.corners__handle')[which]?.focus({ preventScroll: true });
+    grab.current = { which, from: { x: event.clientX, y: event.clientY }, quad };
     setHeld(which);
   };
-  const onPointerMove = (which: number) => (event: PointerEvent) => {
+  const onPointerMove = (event: PointerEvent) => {
     if (!grab.current) return;
-    const { from, quad: start } = grab.current;
+    const { which, from, quad: start } = grab.current;
     move(start, which, (event.clientX - from.x) / box.width, (event.clientY - from.y) / box.height);
   };
   const letGo = () => {
@@ -157,7 +168,17 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
   const right = held !== null && spots[held].x < stage.current!.clientWidth / 2;
   return (
     <>
-      <div ref={stage} className="corners" tabIndex={-1} data-held={held !== null || undefined}>
+      <div
+        ref={stage}
+        className="corners"
+        tabIndex={-1}
+        data-held={held !== null || undefined}
+        onMouseDown={(event) => event.preventDefault()} // Would take the focus from the handle again.
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={letGo}
+        onPointerCancel={letGo}
+      >
         {!picture && (failed ? <p role="alert">The photo of this page can’t be opened.</p> : <Spinner size="lg" label="Opening the photo" />)}
         <div hidden={!picture} style={{ position: 'absolute', left: box.x, top: box.y, width: box.width, height: box.height }}>
           <canvas ref={canvas} aria-hidden="true" />
@@ -175,10 +196,6 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
               aria-label={NAMES[i]}
               aria-description="Move it with the arrow keys"
               style={{ left: spot.x, top: spot.y }}
-              onPointerDown={onPointerDown(i)}
-              onPointerMove={onPointerMove(i)}
-              onPointerUp={letGo}
-              onPointerCancel={letGo}
               onKeyDown={onKeyDown(i)}
               onBlur={letGo}
             />

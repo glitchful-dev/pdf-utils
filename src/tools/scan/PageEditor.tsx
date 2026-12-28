@@ -1,12 +1,15 @@
-import { Button, Icon, IconButton, Menu, MenuItem, Select, Spinner } from '@glitchful-dev/ds-ui';
+import { Button, Icon, IconButton, Menu, MenuItem, Select } from '@glitchful-dev/ds-ui';
 import { unzlibSync } from 'fflate';
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Look } from '../../lib/scan/clean';
 import type { Sheet } from '../../lib/scan/sheet';
+import { DialogToasts } from '../../ui/DialogToasts';
 import { rescueFocus } from '../../ui/focus';
 import { CornersIcon, RotateRightIcon } from '../../ui/icons';
 import { Corners } from './Corners';
-import { isCurrent, type Page, type Session } from './session';
+import { Pager, type PagerHandle } from './Pager';
+import type { Page, Session } from './session';
+import type { From } from './views';
 
 export const LOOKS: { value: Look; label: string }[] = [
   { value: 'color', label: 'Clean colour' },
@@ -19,17 +22,20 @@ type Props = {
   session: Session;
   pages: Page[];
   id: string;
+  from: From;
+  cornering: boolean;
   onOpen: (id: string) => void;
-  onRetake: (id: string) => void;
-  onRemove: (id: string) => void;
-  onClose: () => void;
+  onCorners: () => void;
+  onRetake: () => void;
+  onRemove: () => void;
+  /** Goes back one step: from the corners to the page, and from the page to where it was opened. */
+  onBack: () => void;
 };
 
 /** One page at full size, with everything that can be done to it. */
-export function PageEditor({ session, pages, id, onOpen, onRetake, onRemove, onClose }: Props) {
+export function PageEditor({ session, pages, id, from, cornering, onOpen, onCorners, onRetake, onRemove, onBack }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [cornering, setCornering] = useState(false);
-  const [zoomed, setZoomed] = useState(false);
+  const pager = useRef<PagerHandle>(null);
   const at = pages.findIndex((page) => page.id === id);
   const page = pages[at];
   const full = useSheet(session, page);
@@ -39,33 +45,23 @@ export function PageEditor({ session, pages, id, onOpen, onRetake, onRemove, onC
     box.showModal();
     return () => box.close();
   }, []);
-
-  // Zoomed in on the spot that was tapped.
-  const spot = useRef({ x: 0.5, y: 0 });
-  const sheet = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const box = sheet.current;
-    if (!zoomed || !box) return;
-    box.scrollLeft = spot.current.x * box.scrollWidth - box.clientWidth / 2;
-    box.scrollTop = spot.current.y * box.scrollHeight - box.clientHeight / 2;
-  }, [zoomed]);
-  const zoom = (event: MouseEvent) => {
-    const box = event.currentTarget.querySelector('img')!.getBoundingClientRect();
-    // A key press has no position. Then the top left is where reading starts.
-    spot.current = event.detail ? { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height } : { x: 0, y: 0 };
-    setZoomed(!zoomed);
-  };
+  const wasCornering = useRef(cornering);
+  useEffect(() => {
+    if (wasCornering.current && !cornering) rescueFocus(() => dialog.current?.querySelector<HTMLElement>('.editor__tools button'));
+    wasCornering.current = cornering;
+  }, [cornering]);
 
   if (!page) return null;
-  const adjusted = () => {
-    setCornering(false);
-    rescueFocus(() => dialog.current?.querySelector<HTMLElement>('.editor__tools button'));
-  };
-  const stale = !page.failed && !isCurrent(page);
-  const title = `Page ${at + 1} of ${pages.length}`;
-  const go = (to: number) => {
-    setZoomed(false);
+  const toCamera = from === 'camera';
+  const turn = (to: number) => (to < pages.length ? onOpen(pages[to].id) : onBack());
+  const onKeyDown = (event: KeyboardEvent) => {
+    const to = { ArrowLeft: at - 1, ArrowRight: at + 1 }[event.key];
+    if (cornering || to === undefined || !pages[to] || (event.target as HTMLElement).closest('select, [role="menu"]')) return;
     onOpen(pages[to].id);
+  };
+  const remove = async () => {
+    await pager.current?.toss();
+    onRemove();
   };
 
   return (
@@ -73,13 +69,14 @@ export function PageEditor({ session, pages, id, onOpen, onRetake, onRemove, onC
       ref={dialog}
       className="camera editor"
       data-theme="dark"
-      aria-label={cornering ? `Corners of page ${at + 1}` : title}
+      data-from={from}
+      aria-label={cornering ? `Corners of page ${at + 1}` : `Page ${at + 1} of ${pages.length}`}
+      onKeyDown={onKeyDown}
       onCancel={(event) => {
         // Menus inside send this too, for themselves.
         if (event.target !== event.currentTarget) return;
         event.preventDefault();
-        if (cornering) adjusted();
-        else onClose();
+        onBack();
       }}
     >
       <div className="camera__bar">
@@ -87,16 +84,12 @@ export function PageEditor({ session, pages, id, onOpen, onRetake, onRemove, onC
           <h2 className="editor__title">Adjust corners</h2>
         ) : (
           <>
-            <IconButton size="lg" label="Back to all pages" onClick={onClose}>
-              <Icon name="chevron-left" />
-            </IconButton>
-            <h2 className="editor__title ds-num">{title}</h2>
-            <IconButton size="lg" label="Previous page" disabled={at === 0} onClick={() => go(at - 1)}>
-              <Icon name="chevron-up" />
-            </IconButton>
-            <IconButton size="lg" label="Next page" disabled={at === pages.length - 1} onClick={() => go(at + 1)}>
-              <Icon name="chevron-down" />
-            </IconButton>
+            <Button size="lg" variant="ghost" leading={<Icon name="chevron-left" />} aria-label={toCamera ? 'Back to the camera' : 'Back to all pages'} onClick={onBack}>
+              {toCamera ? 'Camera' : 'Pages'}
+            </Button>
+            <h2 className="editor__title ds-num">
+              {at + 1} of {pages.length}
+            </h2>
             <Menu
               aria-label="More page actions"
               placement="bottom-end"
@@ -118,45 +111,50 @@ export function PageEditor({ session, pages, id, onOpen, onRetake, onRemove, onC
       </div>
 
       {cornering ? (
-        <Corners key={id} session={session} page={page} onDone={adjusted} />
+        <Corners key={id} session={session} page={page} onDone={onBack} />
       ) : (
         <>
-          <div ref={sheet} className="editor__page" data-zoomed={zoomed || undefined} aria-busy={stale}>
-            {page.failed ? (
-              <div className="camera__problem" role="alert">
-                <h2>This page could not be made</h2>
-                <p className="ds-muted">{page.failed}</p>
-                <div className="actions">
-                  {page.photo && (
-                    <Button size="lg" variant="primary" onClick={() => session.retry()}>
-                      Try again
+          <div className="editor__page">
+            <Pager
+              handle={pager}
+              pages={pages}
+              at={at}
+              full={full}
+              camera={toCamera}
+              onTurn={turn}
+              onClose={onBack}
+              failed={(broken) => (
+                <div className="camera__problem" role="alert">
+                  <h2>This page could not be made</h2>
+                  <p className="ds-muted">{broken.failed}</p>
+                  <div className="actions">
+                    {broken.photo && (
+                      <Button size="lg" variant="primary" onClick={() => session.retry()}>
+                        Try again
+                      </Button>
+                    )}
+                    <Button size="lg" variant={broken.photo ? 'secondary' : 'primary'} onClick={onRetake}>
+                      Take it again
                     </Button>
-                  )}
-                  <Button size="lg" variant={page.photo ? 'secondary' : 'primary'} onClick={() => onRetake(id)}>
-                    Take it again
-                  </Button>
+                  </div>
                 </div>
-              </div>
-            ) : page.thumb ? (
-              <button type="button" aria-label={zoomed ? 'Zoom out' : 'Zoom in'} onClick={zoom}>
-                <img src={full ?? page.thumb} alt={title} />
-              </button>
-            ) : null}
-            {stale && <Spinner size="lg" label="Straightening the page" />}
+              )}
+            />
+            <DialogToasts />
           </div>
           <div className="editor__tools">
-            <Button size="lg" variant="ghost" leading={<CornersIcon />} aria-label="Adjust corners" disabled={!page.photo} onClick={() => setCornering(true)}>
+            <Button size="lg" variant="ghost" leading={<CornersIcon />} aria-label="Adjust corners" disabled={!page.photo} onClick={onCorners}>
               Corners
             </Button>
             <Button size="lg" variant="ghost" leading={<RotateRightIcon />} disabled={!page.photo} onClick={() => session.rotate(id)}>
               Rotate
             </Button>
-            <Button size="lg" variant="ghost" onClick={() => onRetake(id)}>
+            <Button size="lg" variant="ghost" onClick={onRetake}>
               Retake
             </Button>
-            <IconButton size="lg" label="Remove page" onClick={() => onRemove(id)}>
-              <Icon name="trash" />
-            </IconButton>
+            <Button size="lg" variant="ghost" leading={<Icon name="trash" />} onClick={() => void remove()}>
+              Remove
+            </Button>
             <div className="editor__look">
               <Select aria-label="Look of this page" value={page.look} options={LOOKS} onChange={(event) => session.setLook(event.target.value as Look, id)} />
             </div>

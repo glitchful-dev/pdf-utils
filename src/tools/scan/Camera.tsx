@@ -1,12 +1,14 @@
 import { Button, Icon, IconButton, readToken, Spinner } from '@glitchful-dev/ds-ui';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { plural } from '../../lib/format';
 import { Follower, type Hint, type Sighting, type View } from '../../lib/scan/follow';
 import { mix, type Quad } from '../../lib/scan/geometry';
+import { DialogToasts } from '../../ui/DialogToasts';
+import { resist, useSwipe } from '../../ui/gesture';
 import { LightIcon } from '../../ui/icons';
 import { cameraProblem, hasTorch, isApple, openCamera, setTorch, stopCamera, takePicture } from './camera';
 import { eyes } from './current';
 import type { Session } from './session';
+import { Strip } from './Strip';
 
 type Props = {
   session: Session;
@@ -17,7 +19,11 @@ type Props = {
   onTaken: (id: string) => void;
   onClose: () => void;
   onOpenPage: (id: string) => void;
-  onChoosePhotos: () => void;
+  onRemove: (id: string) => void;
+  /** Takes back a page that was only just taken. */
+  onUndo: (id: string) => void;
+  /** `leave` when the camera is of no use and there is nothing to come back to. */
+  onChoosePhotos: (leave: boolean) => void;
   onUsePhoneCamera: () => void;
 };
 
@@ -25,6 +31,7 @@ const AUTO = 'scan-auto';
 const SEE_EVERY = 70; // Milliseconds between looks. More would only warm the phone.
 const GIVE_UP = 4000; // Without a page for this long, say what might help.
 const IDLE = 180_000; // Without a page for this long nobody is scanning, and the camera only warms the phone.
+const FRESH = 4000; // How long a page that was just taken can be taken back with one tap.
 const BEHIND = 60_000; // How long the camera stays on while a page is open in front of it.
 
 const remembered = () => {
@@ -37,7 +44,7 @@ const remembered = () => {
 
 type Shown = Hint | 'lost';
 
-export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage, onChoosePhotos, onUsePhoneCamera }: Props) {
+export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage, onRemove, onUndo, onChoosePhotos, onUsePhoneCamera }: Props) {
   const { pages } = useSyncExternalStore(session.subscribe, session.get);
   const dialog = useRef<HTMLDialogElement>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -51,6 +58,7 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
   const [auto, setAuto] = useState(remembered);
   const [torch, setTorchState] = useState<boolean | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [taken, setTaken] = useState<{ id: string; number: number; fresh: boolean } | null>(null);
 
   // Taking a page again throws the old one out, so that is never done without a tap.
   const byItself = auto && !replace;
@@ -91,7 +99,10 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
           onLive: (live) => setStatus(live ? 'live' : 'starting'),
           onHint: setHint,
           onShooting: setShooting,
-          onTaken: (id) => latest.current.onTaken(id),
+          onTaken: (id) => {
+            if (!latest.current.replace) setTaken({ id, number: session.get().pages.length, fresh: true });
+            latest.current.onTaken(id);
+          },
           onLost: () => setAttempt((n) => n + 1),
           onIdle: () => {
             live.current?.stop();
@@ -135,8 +146,14 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
     await setTorch(track, !torch).then(() => setTorchState(!torch), () => setTorchState(null));
   };
 
-  const newest = pages.at(-1);
-  const taken = pages.length;
+  useEffect(() => {
+    if (!taken?.fresh) return;
+    const timer = setTimeout(() => setTaken((now) => now && { ...now, fresh: false }), FRESH);
+    return () => clearTimeout(timer);
+  }, [taken]);
+
+  const gone = taken && !pages.some((page) => page.id === taken.id);
+  const fresh = status === 'live' && taken?.fresh && !gone ? taken : null;
   const hints: Record<Shown, string> = {
     search: 'Point the camera at a page',
     lost: 'No page found. Try a darker surface, or tap the shutter',
@@ -145,8 +162,26 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
     cut: 'Move back to fit the whole page',
     tap: 'Tap the shutter to take the page',
     hold: byItself ? 'Hold still' : 'Tap the shutter to take the page',
-    next: replace ? 'Turn to the page to take again' : `Page ${taken} added. Turn to the next page`,
+    // The same page is never taken twice by itself, also not after it was thrown out.
+    next: replace ? 'Turn to the page to take again' : gone ? 'Removed. Tap the shutter to take it again' : 'Turn to the next page',
   };
+
+  // Down closes, as it does for a page. The pages lie to the left of the camera, so a swipe to the right brings the last one.
+  const newest = pages.at(-1);
+  const swipe = useSwipe({
+    ways: newest && !replace ? ['down', 'right'] : ['down'],
+    onMove: (way, distance) => {
+      dialog.current!.dataset.held = '';
+      dialog.current!.style.transform = way === 'down' ? `translateY(${distance}px)` : `translateX(${resist(distance)}px)`;
+    },
+    onEnd: (way) => {
+      const box = dialog.current!;
+      delete box.dataset.held;
+      box.style.transform = way === 'down' ? 'translateY(100%)' : '';
+      if (way === 'down') setTimeout(onClose, 160);
+      if (way === 'right') onOpenPage(newest!.id);
+    },
+  });
 
   return (
     <dialog
@@ -160,15 +195,20 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
       }}
     >
       <div className="camera__bar">
-        <IconButton size="lg" label="Close the camera" onClick={onClose}>
-          <Icon name="x" />
-        </IconButton>
-        <span className="ds-spacer" />
-        {!replace && (
-          <Button variant="ghost" onClick={toggleAuto}>
+        {/* With pages in the row, Finish is the way out. A second one beside it would only raise the question what it does to them. */}
+        {(replace || !pages.length) && (
+          <IconButton size="lg" label={replace ? 'Keep the page as it is' : 'Close the camera'} onClick={onClose}>
+            <Icon name="x" />
+          </IconButton>
+        )}
+        {replace ? (
+          <h2 className="editor__title">Take page {pages.findIndex((page) => page.id === replace) + 1} again</h2>
+        ) : (
+          <Button size="lg" variant="ghost" onClick={toggleAuto}>
             {auto ? 'Pause auto' : 'Resume auto'}
           </Button>
         )}
+        <span className="ds-spacer" />
         {torch !== null && (
           <IconButton size="lg" label={torch ? 'Turn off the light' : 'Turn on the light'} aria-pressed={torch} onClick={toggleTorch}>
             <LightIcon />
@@ -176,7 +216,7 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
         )}
       </div>
 
-      <div className="camera__stage">
+      <div className="camera__stage" {...swipe}>
         {/* Behind the canvas and never hidden: an iPhone stops sending pictures to a video nobody can see. */}
         <video ref={video} playsInline muted autoPlay aria-hidden="true" />
         <canvas ref={canvas} aria-hidden="true" hidden={!!problem} />
@@ -186,7 +226,7 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
             <h2>{problem.title}</h2>
             <p className="ds-muted">{problem.message}</p>
             <div className="actions">
-              <Button variant="primary" size="lg" autoFocus onClick={onChoosePhotos}>
+              <Button variant="primary" size="lg" autoFocus onClick={() => onChoosePhotos(true)}>
                 Choose photos
               </Button>
               {/* An iPhone offers its camera among the photos already, and a computer has none. */}
@@ -201,22 +241,36 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
             </div>
           </div>
         ) : (
-          <p className="camera__hint" role="status">
-            {status === 'live' && hints[hint]}
-          </p>
+          <div className="camera__hint">
+            <span role="status">{status === 'live' && (fresh ? `Page ${fresh.number} added` : hints[hint])}</span>
+            {fresh && (
+              <Button variant="ghost" onClick={() => onUndo(fresh.id)}>
+                Undo
+              </Button>
+            )}
+          </div>
         )}
+        <DialogToasts />
       </div>
 
+      {!replace && (
+        <Strip
+          pages={pages}
+          onOpen={onOpenPage}
+          onRemove={(id) => {
+            setTaken((now) => now && { ...now, fresh: false }); // There is an Undo for this one now, and numbers have changed.
+            onRemove(id);
+          }}
+        />
+      )}
+
       <div className="camera__controls">
-        {newest && !replace ? (
-          <button type="button" className="camera__last" onClick={() => onOpenPage(newest.id)} aria-label={`Open page ${taken}${newest.failed ? ', which failed' : ''}. ${plural(taken, 'page')} so far`}>
-            {newest.failed ? <Icon name="alert" /> : newest.thumb ? <img key={newest.id} src={newest.thumb} alt="" /> : <Spinner label="Straightening the page" />}
-            <span className="camera__count ds-num" aria-hidden="true">
-              {taken}
-            </span>
-          </button>
-        ) : (
+        {replace ? (
           <span />
+        ) : (
+          <Button size="lg" variant="ghost" onClick={() => onChoosePhotos(false)}>
+            Photos
+          </Button>
         )}
         <button ref={shutter} type="button" className="camera__shutter" aria-label="Take the page" aria-busy={shooting} disabled={status !== 'live'} onClick={() => void live.current?.shoot()}>
           <svg viewBox="0 0 72 72" aria-hidden="true">
@@ -225,8 +279,8 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
             <circle className="camera__button" cx="36" cy="36" r="27" />
           </svg>
         </button>
-        {!replace && (
-          <Button size="lg" variant="primary" disabled={!taken} onClick={onClose}>
+        {!replace && pages.length > 0 && (
+          <Button size="lg" variant="primary" onClick={onClose}>
             Finish
           </Button>
         )}
