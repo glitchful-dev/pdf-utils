@@ -15,13 +15,20 @@ const GLIDE = 350; // Milliseconds that the row goes on for after a flick, at th
  */
 export function Strip({ pages, onOpen, onRemove }: { pages: Page[]; onOpen: (id: string) => void; onRemove: (id: string) => void }) {
   const row = useRef<HTMLOListElement>(null);
-  const count = useRef(0);
+  const newest = pages.at(-1)?.id;
+  const shown = useRef(false);
+  const toEnd = (behavior: ScrollBehavior) => row.current?.scrollTo({ left: row.current.scrollWidth, top: row.current.scrollHeight, behavior });
+  // The newest one is at the end, next to the camera. The row stays where it is under a finger, and when one comes back.
   useEffect(() => {
-    const [before, now] = [count.current, pages.length];
-    count.current = now;
-    // The newest one is at the end, next to the camera.
-    if (now > before) row.current?.scrollTo({ left: row.current.scrollWidth, top: row.current.scrollHeight, behavior: before ? 'smooth' : 'auto' });
-  }, [pages.length]);
+    if (!('held' in row.current!.dataset)) toEnd(shown.current ? 'smooth' : 'auto');
+    shown.current = true;
+  }, [newest]);
+  useEffect(() => {
+    const turned = matchMedia('(orientation: landscape)');
+    const follow = () => toEnd('auto');
+    turned.addEventListener('change', follow);
+    return () => turned.removeEventListener('change', follow);
+  }, []);
 
   return (
     <ol ref={row} role="list" className="strip" aria-label="Pages taken">
@@ -58,6 +65,7 @@ function Small({ page, number, onOpen, onRemove }: { page: Page; number: number;
     ways: (item) => (away(item) === 'left' ? ['left', 'up', 'down'] : ['up', 'left', 'right']),
     enough: ENOUGH,
     onMove: (way, distance, item) => {
+      item.parentElement!.dataset.held = '';
       if (way !== away(item)) {
         const row = item.parentElement!;
         const side = away(item) === 'left' ? 'scrollTop' : 'scrollLeft';
@@ -71,6 +79,7 @@ function Small({ page, number, onOpen, onRemove }: { page: Page; number: number;
       sheet.dataset.loose = distance > ENOUGH ? 'yes' : 'no';
     },
     onEnd: (way, item, speed) => {
+      delete item.parentElement!.dataset.held;
       if (scrolledFrom.current !== null) {
         scrolledFrom.current = null;
         const upright = away(item) === 'left';

@@ -26,7 +26,7 @@ keep them), and any change to a digitally signed PDF makes its signature invalid
 - **Pages are kept on the device** while a scan is unfinished, so a reload loses nothing. "Start new scan" and "Remove" delete them for good a
   minute later, or when the page is closed. The PDF is the copy to keep: browsers clear what they store for sites that aren't visited.
 - **Text** is recognised in Czech and English. The first scan downloads about 7 MB for that, and 2 MB for finding pages. If the connection is
-  lost after the Scan tab has opened, scanning goes on, and the PDF only can't be searched. Opening the site needs a connection.
+  lost once scanning has started, it goes on, and the PDF only can't be searched. Opening the site needs a connection.
 - **Weak spots**: a page half covered by other things may need its corners set by hand, and curled or folded paper is not flattened.
 
 Pages are found by [DocCornerNet](https://github.com/mapo80/DocCornerNet-CoordClass), a small neural network, in the engine of

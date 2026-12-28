@@ -14,7 +14,7 @@ import { Camera, forgetLastPage } from './scan/Camera';
 import { isApple, isInstalled } from './scan/camera';
 import { currentSession, onTakenOver, warmUp } from './scan/current';
 import { LOOKS, PageEditor } from './scan/PageEditor';
-import { fileName, isCurrent, type Session } from './scan/session';
+import { contents, fileName, isCurrent, type Session } from './scan/session';
 import { afterRemoval, behind, depth, hasCamera, type From, type View } from './scan/views';
 import { useBack } from '../ui/useBack';
 
@@ -74,6 +74,8 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [sharing, setSharing] = useState(false);
+  const made = contents(state);
+  useEffect(() => setOutcome(null), [made]); // What was saved is not what is here any more.
   const photos = useRef<HTMLInputElement>(null);
   const phoneCamera = useRef<HTMLInputElement>(null);
   const start = useRef<HTMLButtonElement>(null);
@@ -90,7 +92,7 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
   useBack(depth(view), back, !isInstalled());
 
   // A page that could not be taken again gives way to the old one, also while someone is looking at it.
-  const lost = (view.at === 'page' || view.at === 'corners') && !pages.some((page) => page.id === view.id);
+  const lost = 'id' in view && !pages.some((page) => page.id === view.id);
   useEffect(() => {
     if (lost) setView((now) => ('id' in now && !session.get().pages.some((page) => page.id === now.id) ? { at: now.from } : now));
   }, [lost, session]);
@@ -182,9 +184,9 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
     offerUndo(ids ? `Removed page ${numberOf(ids[0])}` : `Removed ${plural(pages.length, 'page')}`, undo, ids?.[0]);
   };
   const startNew = () => {
-    remove();
     forgetLastPage();
-    openCamera();
+    flushSync(openCamera); // First, because the message goes to what is in front.
+    remove();
   };
 
   const early = 'Its text was not read yet, so this copy can’t be searched.';
@@ -320,6 +322,7 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
               />
             ))}
           </TileGrid>
+          {pages.length > 1 && !isPhone() && <p className="ds-muted">Drag a page to move it.</p>}
           <div className="actions">
             <Button leading={<CameraIcon />} onClick={openCamera}>
               Add pages

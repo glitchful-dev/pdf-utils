@@ -99,11 +99,17 @@ export function PageEditor({ session, pages, id, from, cornering, onOpen, onCorn
                 </IconButton>
               }
             >
+              <MenuItem disabled={at === 0} onSelect={() => session.move(id, 0)}>
+                Move to the start
+              </MenuItem>
               <MenuItem disabled={at === 0} onSelect={() => session.move(id, at - 1)}>
                 Move earlier
               </MenuItem>
               <MenuItem disabled={at === pages.length - 1} onSelect={() => session.move(id, at + 1)}>
                 Move later
+              </MenuItem>
+              <MenuItem disabled={at === pages.length - 1} onSelect={() => session.move(id, pages.length - 1)}>
+                Move to the end
               </MenuItem>
             </Menu>
           </>

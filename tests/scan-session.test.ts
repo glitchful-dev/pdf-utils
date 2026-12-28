@@ -126,6 +126,21 @@ describe('a scan', () => {
     expect(session.get()).toMatchObject({ name: 'Lease', pages: [{}, {}, {}] });
   });
 
+  it('gives a scan that comes back its name again, unless the next one has got a name by then', async () => {
+    const { session } = setup();
+    session.add(picture());
+    session.setName('Lease');
+    const first = session.remove();
+    session.add(picture());
+    first();
+    expect(session.get()).toMatchObject({ name: 'Lease', pages: [{}, {}] });
+    const second = session.remove();
+    session.add(picture());
+    session.setName('Invoice');
+    second();
+    expect(session.get()).toMatchObject({ name: 'Invoice', pages: [{}, {}, {}] });
+  });
+
   it('takes the photos of pages that were removed too soon, in case they come back', async () => {
     const { session, settled } = setup();
     session.add(picture());

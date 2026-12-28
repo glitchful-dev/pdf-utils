@@ -75,7 +75,7 @@ const wanted = (page: Page) => JSON.stringify([page.quad, page.turns, page.look]
 export const isCurrent = (page: Page) => page.sheet?.key === wanted(page);
 
 /** Everything the PDF shows. When this changes, a PDF made before is out of date. */
-const contents = ({ pages, paper, name }: ScanState) =>
+export const contents = ({ pages, paper, name }: ScanState) =>
   JSON.stringify([pages.filter((page) => !page.failed).map((page) => [page.id, wanted(page)]), paper, name]);
 
 /** "Scan 2026-12-27", which sorts by date and says nothing else. */
@@ -293,7 +293,9 @@ export class Session {
         this.removed.delete(page.id);
         list.splice(Math.min(at, list.length), 0, page);
       }
-      this.set(this.state.pages.length ? { pages: list } : { pages: list, name: before.name });
+      // The scan they came from had a name. It comes back as well, unless there is a new one by now.
+      const untouched = !pages.length && this.state.name === dateName(this.helpers.now());
+      this.set({ pages: list, ...(untouched ? { name: before.name } : {}) });
       back.forEach(({ page }) => this.work(page.id));
       this.rebuild();
     };

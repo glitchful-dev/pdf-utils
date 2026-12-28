@@ -46,6 +46,8 @@ export class Speed {
  * Returns the way to undo it.
  */
 export function claimTouches(element: HTMLElement): () => void {
+  // An iPhone needs no more than `touch-action`. Claimed there, a tap whose finger rolls by a hair is no click any more.
+  if ('standalone' in navigator) return () => {};
   const claim = (event: TouchEvent) => {
     // While someone has zoomed in on the page itself, they need the browser to get out again.
     if (event.cancelable && element.style.touchAction !== 'auto') event.preventDefault();

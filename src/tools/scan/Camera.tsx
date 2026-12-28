@@ -33,10 +33,14 @@ const IDLE = 180_000; // Without a page for this long nobody is scanning, and th
 const FRESH = 4000; // How long a page that was just taken can be taken back with one tap.
 const BEHIND = 60_000; // How long the camera stays on while a page is open in front of it.
 
-/** What the page taken last looks like. It may still lie there when the camera is opened again. */
-let lastPrint: Float32Array | undefined;
+/** The page taken last, what it took the place of, and what it looks like. It may still lie there when the camera is opened again. */
+let last: { id: string; instead?: string; print?: Float32Array } | undefined;
+let scan = 0;
 /** For a new scan, which may well begin with the page that the last one ended with. */
-export const forgetLastPage = () => void (lastPrint = undefined);
+export const forgetLastPage = () => {
+  last = undefined;
+  scan++;
+};
 
 const remembered = () => {
   try {
@@ -62,7 +66,9 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
   const [auto, setAuto] = useState(remembered);
   const [torch, setTorchState] = useState<boolean | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [taken, setTaken] = useState<{ id: string; number: number; fresh: boolean } | null>(null);
+  const [taken, setTaken] = useState<{ id: string; instead?: string; number: number; fresh: boolean } | null>(
+    () => last ? { id: last.id, instead: last.instead, number: 0, fresh: false } : null,
+  );
 
   // Taking a page again throws the old one out, so that is never done without a tap.
   const byItself = auto && !replace;
@@ -106,7 +112,8 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
           onHint: setHint,
           onShooting: setShooting,
           onTaken: (id) => {
-            setTaken({ id, number: session.get().pages.length, fresh: !latest.current.replace }); // Taking one again has an Undo of its own.
+            const instead = latest.current.replace;
+            setTaken({ id, instead, number: session.get().pages.length, fresh: !instead }); // Taking one again has an Undo of its own.
             latest.current.onTaken(id);
           },
           onLost: () => setAttempt((n) => n + 1),
@@ -163,7 +170,7 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
     return () => clearTimeout(timer);
   }, [taken]);
 
-  const gone = taken && !pages.some((page) => page.id === taken.id);
+  const gone = taken && !pages.some((page) => page.id === taken.id || page.id === taken.instead);
   const fresh = !replace && status === 'live' && taken?.fresh && !gone ? taken : null;
   const throwOut = (id: string) => {
     setTaken((now) => now && { ...now, fresh: false }); // Numbers have changed, and there is an Undo for this one now.
@@ -178,7 +185,7 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
     tap: 'Tap the shutter to take the page',
     hold: byItself ? 'Hold still' : 'Tap the shutter to take the page',
     // The same page is never taken twice by itself, also not after it was thrown out.
-    next: replace ? (taken && taken.id !== replace ? 'Turn to the page to take again' : 'Tap the shutter to take the page') : gone ? 'Removed. Tap the shutter to take it again' : 'Turn to the next page',
+    next: replace ? (taken && taken.id !== replace && taken.instead !== replace ? 'Turn to the page to take again' : 'Tap the shutter to take the page') : gone ? 'Removed. Tap the shutter to take it again' : 'Turn to the next page',
   };
 
   // Down closes, as it does for a page. The pages lie to the left of the camera, so a swipe to the right brings the last one.
@@ -276,7 +283,8 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
             )}
           </div>
         )}
-        <DialogToasts />
+        {/* What can be undone may be the very page that is taken again. */}
+        {!replace && <DialogToasts />}
       </div>
 
       {!replace && (
@@ -337,7 +345,7 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
   const [track] = stream.getVideoTracks();
   const context = canvas.getContext('2d', { alpha: false })!;
   const follower = new Follower();
-  follower.taken(lastPrint);
+  follower.taken(last?.print);
   const color = readToken('accent', canvas);
   const light = readToken('fg-on-media', canvas);
   const dark = readToken('scrim-media', canvas);
@@ -456,23 +464,29 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
     shooting = true;
     onShooting(true);
     const instead = replace(); // Taking the picture may last a while, and this is what was asked for.
+    const mine = scan;
     try {
-      // A phone has room for a few photos at once. More have to wait until those are put away.
-      while (session.intake >= 3 && !stopped) await new Promise((go) => setTimeout(go, 50));
       const print = view.quad ? sighting?.print : undefined;
-      const taken = await takePicture(video, track);
-      // Finish was tapped before the photo was there, which can take a second. Whoever tapped the shutter wants it.
-      if (stopped && byHand && !instead) {
-        lastPrint = print;
-        session.add(taken);
+      const picture = await takePicture(video, track);
+      if (!stopped && replace() === instead) {
+        // Only now: whoever sees the flash turns the page.
+        flash = performance.now() + 350;
+        navigator.vibrate?.(15);
       }
-      if (stopped || replace() !== instead) return;
-      // Only now: whoever sees the flash turns the page.
+      // A phone has room for a few photos at once. This one waits until others are put away.
+      while (session.intake >= 3 && !stopped) await new Promise((go) => setTimeout(go, 50));
+      if (stopped || replace() !== instead) {
+        // Finish was tapped before the photo was there, or a page to take again. Whoever tapped the shutter wants this one too.
+        if (byHand && !instead && mine === scan) {
+          last = { id: session.add(picture), print };
+          follower.taken(print);
+        }
+        return;
+      }
       const now = performance.now();
-      flash = now + 350;
-      navigator.vibrate?.(15);
-      const id = session.add(taken, instead);
-      follower.taken((lastPrint = print));
+      const id = session.add(picture, instead);
+      last = { id, instead, print };
+      follower.taken(print);
       view = { ...view, hint: 'next', steady: 0 };
       foundAt = now;
       hint = { now: 'next', since: now, next: 'next', nextSince: now };
