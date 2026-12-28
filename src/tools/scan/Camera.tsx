@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { Follower, type Hint, type Sighting, type View } from '../../lib/scan/follow';
 import { mix, type Quad } from '../../lib/scan/geometry';
 import { DialogToasts } from '../../ui/DialogToasts';
-import { resist, useSwipe } from '../../ui/gesture';
+import { rescueFocus } from '../../ui/focus';
+import { claimTouches, resist, useSwipe } from '../../ui/gesture';
 import { LightIcon } from '../../ui/icons';
 import { cameraProblem, hasTorch, isApple, openCamera, setTorch, stopCamera, takePicture } from './camera';
 import { eyes } from './current';
@@ -20,8 +21,6 @@ type Props = {
   onClose: () => void;
   onOpenPage: (id: string) => void;
   onRemove: (id: string) => void;
-  /** Takes back a page that was only just taken. */
-  onUndo: (id: string) => void;
   /** `leave` when the camera is of no use and there is nothing to come back to. */
   onChoosePhotos: (leave: boolean) => void;
   onUsePhoneCamera: () => void;
@@ -34,6 +33,11 @@ const IDLE = 180_000; // Without a page for this long nobody is scanning, and th
 const FRESH = 4000; // How long a page that was just taken can be taken back with one tap.
 const BEHIND = 60_000; // How long the camera stays on while a page is open in front of it.
 
+/** What the page taken last looks like. It may still lie there when the camera is opened again. */
+let lastPrint: Float32Array | undefined;
+/** For a new scan, which may well begin with the page that the last one ended with. */
+export const forgetLastPage = () => void (lastPrint = undefined);
+
 const remembered = () => {
   try {
     return localStorage.getItem(AUTO) !== 'off';
@@ -44,7 +48,7 @@ const remembered = () => {
 
 type Shown = Hint | 'lost';
 
-export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage, onRemove, onUndo, onChoosePhotos, onUsePhoneCamera }: Props) {
+export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage, onRemove, onChoosePhotos, onUsePhoneCamera }: Props) {
   const { pages } = useSyncExternalStore(session.subscribe, session.get);
   const dialog = useRef<HTMLDialogElement>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -72,7 +76,9 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
     const free = () => void (box.style.touchAction = (visualViewport?.scale ?? 1) > 1.01 ? 'auto' : '');
     free();
     visualViewport?.addEventListener('resize', free);
+    const letGo = claimTouches(box);
     return () => {
+      letGo();
       visualViewport?.removeEventListener('resize', free);
       box.close();
     };
@@ -100,7 +106,7 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
           onHint: setHint,
           onShooting: setShooting,
           onTaken: (id) => {
-            if (!latest.current.replace) setTaken({ id, number: session.get().pages.length, fresh: true });
+            setTaken({ id, number: session.get().pages.length, fresh: !latest.current.replace }); // Taking one again has an Undo of its own.
             latest.current.onTaken(id);
           },
           onLost: () => setAttempt((n) => n + 1),
@@ -131,6 +137,11 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
     if (!paused) live.current?.wake();
   }, [paused]);
 
+  // A swipe down slid it away, but behind a page it stays for when it is needed again.
+  useLayoutEffect(() => {
+    dialog.current!.style.transform = '';
+  }, [paused, replace]);
+
   const toggleAuto = () => {
     try {
       localStorage.setItem(AUTO, auto ? 'off' : 'on');
@@ -153,7 +164,11 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
   }, [taken]);
 
   const gone = taken && !pages.some((page) => page.id === taken.id);
-  const fresh = status === 'live' && taken?.fresh && !gone ? taken : null;
+  const fresh = !replace && status === 'live' && taken?.fresh && !gone ? taken : null;
+  const throwOut = (id: string) => {
+    setTaken((now) => now && { ...now, fresh: false }); // Numbers have changed, and there is an Undo for this one now.
+    onRemove(id);
+  };
   const hints: Record<Shown, string> = {
     search: 'Point the camera at a page',
     lost: 'No page found. Try a darker surface, or tap the shutter',
@@ -163,7 +178,7 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
     tap: 'Tap the shutter to take the page',
     hold: byItself ? 'Hold still' : 'Tap the shutter to take the page',
     // The same page is never taken twice by itself, also not after it was thrown out.
-    next: replace ? 'Turn to the page to take again' : gone ? 'Removed. Tap the shutter to take it again' : 'Turn to the next page',
+    next: replace ? (taken && taken.id !== replace ? 'Turn to the page to take again' : 'Tap the shutter to take the page') : gone ? 'Removed. Tap the shutter to take it again' : 'Turn to the next page',
   };
 
   // Down closes, as it does for a page. The pages lie to the left of the camera, so a swipe to the right brings the last one.
@@ -172,14 +187,17 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
     ways: newest && !replace ? ['down', 'right'] : ['down'],
     onMove: (way, distance) => {
       dialog.current!.dataset.held = '';
-      dialog.current!.style.transform = way === 'down' ? `translateY(${distance}px)` : `translateX(${resist(distance)}px)`;
+      dialog.current!.style.transform = way === 'down' ? `translateY(${Math.max(0, distance)}px)` : `translateX(${resist(Math.max(0, distance))}px)`;
     },
     onEnd: (way) => {
       const box = dialog.current!;
       delete box.dataset.held;
-      box.style.transform = way === 'down' ? 'translateY(100%)' : '';
-      if (way === 'down') setTimeout(onClose, 160);
+      box.style.transform = '';
       if (way === 'right') onOpenPage(newest!.id);
+      if (way !== 'down') return;
+      if (replace) return onClose(); // The page comes back in front of it.
+      box.style.transform = 'translateY(100%)';
+      setTimeout(onClose, 160);
     },
   });
 
@@ -244,7 +262,15 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
           <div className="camera__hint">
             <span role="status">{status === 'live' && (fresh ? `Page ${fresh.number} added` : hints[hint])}</span>
             {fresh && (
-              <Button variant="ghost" onClick={() => onUndo(fresh.id)}>
+              // Not the same button for the next page: that one may be taken just before a finger lands on this.
+              <Button
+                key={fresh.id}
+                variant="ghost"
+                onClick={() => {
+                  throwOut(fresh.id);
+                  rescueFocus(() => shutter.current);
+                }}
+              >
                 Undo
               </Button>
             )}
@@ -257,10 +283,7 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
         <Strip
           pages={pages}
           onOpen={onOpenPage}
-          onRemove={(id) => {
-            setTaken((now) => now && { ...now, fresh: false }); // There is an Undo for this one now, and numbers have changed.
-            onRemove(id);
-          }}
+          onRemove={throwOut}
         />
       )}
 
@@ -272,7 +295,7 @@ export function Camera({ session, replace, paused, onTaken, onClose, onOpenPage,
             Photos
           </Button>
         )}
-        <button ref={shutter} type="button" className="camera__shutter" aria-label="Take the page" aria-busy={shooting} disabled={status !== 'live'} onClick={() => void live.current?.shoot()}>
+        <button ref={shutter} type="button" className="camera__shutter" aria-label="Take the page" aria-busy={shooting} disabled={status !== 'live'} onClick={() => void live.current?.shoot(true)}>
           <svg viewBox="0 0 72 72" aria-hidden="true">
             <circle className="camera__ring" cx="36" cy="36" r="33" />
             <circle className="camera__steady" cx="36" cy="36" r="33" pathLength="1" />
@@ -314,6 +337,7 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
   const [track] = stream.getVideoTracks();
   const context = canvas.getContext('2d', { alpha: false })!;
   const follower = new Follower();
+  follower.taken(lastPrint);
   const color = readToken('accent', canvas);
   const light = readToken('fg-on-media', canvas);
   const dark = readToken('scrim-media', canvas);
@@ -427,7 +451,7 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
     else requestAnimationFrame(paint);
   };
 
-  const shoot = async () => {
+  const shoot = async (byHand = false) => {
     if (shooting || stopped || paused() || !paintedAt) return;
     shooting = true;
     onShooting(true);
@@ -437,13 +461,18 @@ function startView({ stream, video, canvas, shutter, session, auto, paused, repl
       while (session.intake >= 3 && !stopped) await new Promise((go) => setTimeout(go, 50));
       const print = view.quad ? sighting?.print : undefined;
       const taken = await takePicture(video, track);
+      // Finish was tapped before the photo was there, which can take a second. Whoever tapped the shutter wants it.
+      if (stopped && byHand && !instead) {
+        lastPrint = print;
+        session.add(taken);
+      }
       if (stopped || replace() !== instead) return;
       // Only now: whoever sees the flash turns the page.
       const now = performance.now();
       flash = now + 350;
       navigator.vibrate?.(15);
       const id = session.add(taken, instead);
-      follower.taken(print);
+      follower.taken((lastPrint = print));
       view = { ...view, hint: 'next', steady: 0 };
       foundAt = now;
       hint = { now: 'next', since: now, next: 'next', nextSince: now };

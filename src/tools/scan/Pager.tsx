@@ -1,12 +1,12 @@
 import { Icon, IconButton, Spinner } from '@glitchful-dev/ds-ui';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode, type Ref } from 'react';
-import { along, carries, FIT, resist, Speed, wayOf, within, zoomAt, type Spot, type Way, type Zoom } from '../../ui/gesture';
+import { along, atEdge, carries, claimTouches, FIT, resist, sideways, Speed, wayOf, within, zoomAt, type Spot, type Way, type Zoom } from '../../ui/gesture';
 import { CameraIcon } from '../../ui/icons';
 import { isCurrent, type Page } from './session';
 
 const CLOSER = 2.6; // What a double tap zooms to: enough to read the small print of a letter.
 const DOUBLE = 300;
-const EDGE = 22; // Left to the phone, for going back.
+const BARELY = 1.2; // Less than this can't be seen, but would turn every swipe into moving the picture around.
 
 export type PagerHandle = {
   /** Lets the open page fly off, as when it is thrown away. */
@@ -56,6 +56,8 @@ export function Pager({ handle, pages, at, full, camera, onTurn, onClose, failed
   useLayoutEffect(() => {
     zoom.current = FIT;
     setZoomed(false);
+    // The page that was left stays next door, and would come back zoomed.
+    frame.current!.querySelectorAll<HTMLElement>('.pager__sheet').forEach((each) => void (each.style.transform = ''));
   }, [id]);
   const toggle = (spot?: Spot) => {
     const { clientWidth } = frame.current!;
@@ -82,11 +84,15 @@ export function Pager({ handle, pages, at, full, camera, onTurn, onClose, failed
       else show({ scale, x: x - event.deltaX, y: y - event.deltaY });
     };
     box.addEventListener('wheel', onWheel, { passive: false });
-    return () => box.removeEventListener('wheel', onWheel);
+    const letGo = claimTouches(box);
+    return () => {
+      letGo();
+      box.removeEventListener('wheel', onWheel);
+    };
   }, []);
 
   const fingers = useRef(new Map<number, Spot>());
-  const hold = useRef<{ mode: 'wait' | 'pan' | 'pinch' | 'done' | Way; from: Spot; zoom: Zoom; apart: number; speed: Speed } | null>(null);
+  const hold = useRef<{ mode: 'wait' | 'pan' | 'pinch' | 'done' | Way; edge: boolean; from: Spot; zoom: Zoom; apart: number; speed: Speed } | null>(null);
   const tapped = useRef<{ at: number; spot: Spot } | null>(null);
 
   const spotOf = (event: PointerEvent): Spot => {
@@ -108,13 +114,12 @@ export function Pager({ handle, pages, at, full, camera, onTurn, onClose, failed
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || (event.target as HTMLElement).closest('[data-still]')) return;
-    if (event.pointerType === 'touch' && !fingers.current.size && (event.clientX < EDGE || event.clientX > innerWidth - EDGE)) return;
     fingers.current.set(event.pointerId, spotOf(event));
-    if (fingers.current.size === 1) hold.current = { mode: 'wait', from: spotOf(event), zoom: zoom.current, apart: 0, speed: new Speed() };
+    if (fingers.current.size === 1) hold.current = { mode: 'wait', edge: atEdge(event), from: spotOf(event), zoom: zoom.current, apart: 0, speed: new Speed() };
     if (fingers.current.size === 2 && sheet.current?.querySelector('img')) {
       rest();
       const { spot, apart } = middle();
-      hold.current = { mode: 'pinch', from: spot, zoom: zoom.current, apart, speed: new Speed() };
+      hold.current = { mode: 'pinch', edge: false, from: spot, zoom: zoom.current, apart, speed: new Speed() };
       fingers.current.forEach((_, finger) => frame.current!.setPointerCapture(finger));
     }
   };
@@ -135,7 +140,7 @@ export function Pager({ handle, pages, at, full, camera, onTurn, onClose, failed
     if (now.mode === 'wait') {
       const way = wayOf(dx, dy);
       if (!way) return;
-      now.mode = zoom.current.scale > 1 ? 'pan' : way === 'up' ? 'done' : way;
+      now.mode = now.edge && sideways(way) ? 'done' : zoom.current.scale > 1 ? 'pan' : way === 'up' ? 'done' : way;
       tapped.current = null;
       if (now.mode !== 'done') frame.current!.setPointerCapture(event.pointerId);
     }
@@ -154,10 +159,10 @@ export function Pager({ handle, pages, at, full, camera, onTurn, onClose, failed
     const now = hold.current;
     if (!fingers.current.delete(event.pointerId) || !now) return;
     if (now.mode === 'pinch') {
+      if (zoom.current.scale < BARELY) show(FIT, true);
       // The finger that stays goes on moving the picture.
       const [left] = fingers.current.values();
-      hold.current = left ? { mode: 'pan', from: left, zoom: zoom.current, apart: 0, speed: new Speed() } : null;
-      if (zoom.current.scale < 1.06) show(FIT, true);
+      hold.current = left ? { mode: zoom.current.scale > 1 ? 'pan' : 'done', edge: false, from: left, zoom: zoom.current, apart: 0, speed: new Speed() } : null;
       return;
     }
     hold.current = null;
@@ -173,6 +178,7 @@ export function Pager({ handle, pages, at, full, camera, onTurn, onClose, failed
     }
     if (now.mode === 'pan' || now.mode === 'done') return;
     const [dx, dy] = [spot.x - now.from.x, spot.y - now.from.y];
+    now.speed.add(spot.x, spot.y, event.timeStamp);
     const speed = now.speed.get();
     // The way it went first decides what it is; where it is now decides whether it counts.
     const way = now.mode === 'down' ? 'down' : dx < 0 ? 'left' : 'right';

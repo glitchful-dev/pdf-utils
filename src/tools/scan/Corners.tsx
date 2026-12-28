@@ -2,6 +2,7 @@ import { Button, Spinner } from '@glitchful-dev/ds-ui';
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { distance, FULL, isConvex, toPixels, turned, type Point, type Quad } from '../../lib/scan/geometry';
 import { rescueFocus } from '../../ui/focus';
+import { claimTouches } from '../../ui/gesture';
 import type { Page, Session } from './session';
 
 const NAMES = ['Top left corner', 'Top right corner', 'Bottom right corner', 'Bottom left corner', 'Top edge', 'Right edge', 'Bottom edge', 'Left edge'];
@@ -72,6 +73,8 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
     observer.observe(stage.current!);
     return () => observer.disconnect();
   }, [picture]);
+
+  useEffect(() => claimTouches(stage.current!), []);
 
   const corners = toPixels(quad, box);
   const middle = (i: number) => ({ x: (corners[i].x + corners[(i + 1) % 4].x) / 2, y: (corners[i].y + corners[(i + 1) % 4].y) / 2 });

@@ -32,6 +32,11 @@ export function useBack(steps: number, back: () => void, enabled: boolean) {
       else sync.current();
     };
     window.addEventListener('popstate', arrived);
+    // What was open before a reload is closed now. Steps left from it would each swallow one Back.
+    if (history.state?.scan) {
+      leaving.current = true;
+      history.go(-history.state.step);
+    }
     return () => window.removeEventListener('popstate', arrived);
   }, [enabled]);
 

@@ -8,8 +8,9 @@ import { downloadFile } from '../ui/download';
 import { rejectedMessage } from '../ui/FileList';
 import { rescueFocus } from '../ui/focus';
 import { CameraIcon, ShareIcon } from '../ui/icons';
+import { OnPhone } from '../ui/OnPhone';
 import { canShare, share } from '../ui/share';
-import { Camera } from './scan/Camera';
+import { Camera, forgetLastPage } from './scan/Camera';
 import { isApple, isInstalled } from './scan/camera';
 import { currentSession, onTakenOver, warmUp } from './scan/current';
 import { LOOKS, PageEditor } from './scan/PageEditor';
@@ -33,11 +34,13 @@ export function Scan({ active, asked }: { active: boolean; asked: boolean }) {
     setSession(mine);
     setElsewhere(!mine);
   }, []);
-  // The site opens with this tool, also for those who came for another one. So unless it was asked for, it neither
-  // takes the scan from another tab, nor loads the megabytes it needs on a computer.
+  // The site opens with this tool, also for those who came for another one. So on a computer, unless it was asked for,
+  // it neither takes the scan from another tab, nor loads the megabytes it needs. A phone shows one tab at a time,
+  // and those forgotten behind it shouldn't stand in the way.
   useEffect(() => {
     if (!active) return;
-    void open(asked).then(() => (asked || isPhone()) && warmUp());
+    const wanted = asked || isPhone();
+    void open(wanted).then(() => wanted && warmUp());
   }, [active, asked, open]);
   useEffect(
     () =>
@@ -81,6 +84,8 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
   }, [active]);
 
   const back = () => setView(behind);
+  /** Closes what is open now. Some of it slides away first, and by then it may have been closed another way. */
+  const close = () => setView((now) => (depth(now) >= depth(view) ? behind(now) : now));
   // An app on the home screen has nothing to go back to.
   useBack(depth(view), back, !isInstalled());
 
@@ -130,24 +135,24 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
     setView({ at: 'camera' });
   };
 
-  /** One message for everything taken away lately. Its Undo goes back step by step, or pages would end up out of order. */
-  const undos = useRef<{ undo: () => void; back?: string; removed: number }[]>([]);
-  const offerUndo = (title: string, undo: () => void, removed: number, back?: string) => {
+  /** What can be undone, the latest last. Going back in that order keeps the pages in theirs. */
+  const undos = useRef<{ title: string; undo: () => void; back?: string }[]>([]);
+  const offerUndo = (title: string, undo: () => void, back?: string) => {
     if (!toastStore.getToasts().some((each) => each.id === UNDO)) undos.current = [];
-    undos.current.push({ undo, back, removed });
-    const many = undos.current.length > 1;
-    const all = undos.current.every((each) => each.removed) ? `Removed ${plural(undos.current.reduce((sum, each) => sum + each.removed, 0), 'page')}` : `${undos.current.length} changes to the pages`;
-    const goBack = () => {
-      const all = undos.current.splice(0).reverse();
-      all.forEach((each) => each.undo());
-      // Whoever is looking at a page wants to see the one that came back.
-      const id = all.at(-1)?.back;
-      if (id) setView((now) => (now.at === 'page' ? { ...now, id } : now));
-    };
-    toast({ id: UNDO, title: many ? all : title, duration: REGRET, action: { label: many ? 'Undo all' : 'Undo', onClick: goBack } });
-    keepAWhile();
+    undos.current.push({ title, undo, back });
+    showUndo();
   };
-  const keepAWhile = () => {
+  const showUndo = () => {
+    const last = undos.current.at(-1);
+    if (!last) return;
+    const goBack = () => {
+      undos.current.pop();
+      last.undo();
+      // Whoever is looking at a page wants to see the one that came back.
+      if (last.back) setView((now) => (now.at === 'page' ? { ...now, id: last.back! } : now));
+      setTimeout(showUndo); // The one before it, once this message has closed.
+    };
+    toast({ id: UNDO, title: last.title, duration: REGRET, action: { label: 'Undo', onClick: goBack } });
     clearTimeout(emptying);
     emptying = setTimeout(emptyTrash, REGRET);
   };
@@ -164,19 +169,21 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
   const numberOf = (id: string) => pages.findIndex((page) => page.id === id) + 1;
   const retaken = (view: { id: string; from: From }, taken: string) => {
     const number = session.get().pages.findIndex((page) => page.id === taken) + 1;
-    offerUndo(`Took page ${number} again`, () => session.bringBack(view.id, taken), 0, view.id);
-    // On with the scan, or a look at how the new one came out.
-    setView(view.from === 'camera' ? { at: 'camera' } : { at: 'page', id: taken, from: 'pages' });
+    // On with the scan, or a look at how the new one came out. First, because the message goes to what is in front.
+    flushSync(() => setView(view.from === 'camera' ? { at: 'camera' } : { at: 'page', id: taken, from: 'pages' }));
+    offerUndo(`Took page ${number} again`, () => session.bringBack(view.id, taken), view.id);
   };
   const remove = (ids?: string[]) => {
+    if (ids && !session.get().pages.some((page) => ids.includes(page.id))) return; // A second tap, while it was flying off.
     // Moves on before the page goes. The list of pages is drawn at once when it changes, and the view would still show the one that is gone.
     if (ids) flushSync(() => setView((now) => afterRemoval(now, pages.map((page) => page.id), ids)));
     const undo = session.remove(ids);
     setOutcome(null);
-    offerUndo(ids ? `Removed page ${numberOf(ids[0])}` : `Removed ${plural(pages.length, 'page')}`, undo, ids?.length ?? pages.length, ids?.[0]);
+    offerUndo(ids ? `Removed page ${numberOf(ids[0])}` : `Removed ${plural(pages.length, 'page')}`, undo, ids?.[0]);
   };
   const startNew = () => {
     remove();
+    forgetLastPage();
     openCamera();
   };
 
@@ -245,10 +252,8 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
               Choose photos
             </Button>
           </div>
-          <p className="ds-muted">
-            Hold the camera over a page. It is taken by itself once it holds still.
-            {!isPhone() && ` A phone does this best: open ${location.host} there.`}
-          </p>
+          <p className="ds-muted">Hold the camera over a page. It is taken by itself once it holds still.</p>
+          {!isPhone() && <OnPhone />}
           <div className="scan-drop">
             <Dropzone
               accept="image/*,.heic,.heif"
@@ -405,13 +410,9 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
           replace={view.at === 'retake' ? view.id : undefined}
           paused={view.at === 'page' || view.at === 'corners'}
           onTaken={(id) => view.at === 'retake' && retaken(view, id)}
-          onClose={back}
+          onClose={close}
           onOpenPage={(id) => setView({ at: 'page', id, from: 'camera' })}
           onRemove={(id) => remove([id])}
-          onUndo={(id) => {
-            session.remove([id]);
-            keepAWhile();
-          }}
           onChoosePhotos={choosePhotos}
           onUsePhoneCamera={() => {
             thenLeave.current = true;
@@ -430,7 +431,7 @@ function Scanner({ session, active }: { session: Session; active: boolean }) {
           onCorners={() => setView({ ...view, at: 'corners' })}
           onRetake={() => setView({ ...view, at: 'retake' })}
           onRemove={() => remove([view.id])}
-          onBack={back}
+          onBack={close}
         />
       )}
     </>

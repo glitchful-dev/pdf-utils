@@ -62,8 +62,9 @@ const pdfjsAssets = () =>
     return Object.fromEntries(names.filter((name) => !name.includes('/quickjs')).map((name) => [name, join(root, name)]));
   });
 
-/** The licence of the code and the weights that find pages, which end up in bundles without it. */
-const scanicLicence = () => staticFiles('licenses', () => ({ 'scanic.txt': join(folderAround('scanic'), 'LICENSE') }));
+/** Licences of what finds pages and of what draws the code for phones, which end up in bundles without them. */
+const licences = () =>
+  staticFiles('licenses', () => ({ 'scanic.txt': join(folderAround('scanic'), 'LICENSE'), 'uqr.txt': join(folderAround('uqr'), 'LICENSE') }));
 
 /** Text recognition: its worker, one engine per kind of processor, and the languages. */
 const ocrAssets = () =>
@@ -81,7 +82,7 @@ const ocrAssets = () =>
   });
 
 export default defineConfig({
-  plugins: [react(), contentSecurityPolicy(), pdfjsAssets(), ocrAssets(), scanicLicence()],
+  plugins: [react(), contentSecurityPolicy(), pdfjsAssets(), ocrAssets(), licences()],
   base: '/',
   worker: { format: 'es' },
 });

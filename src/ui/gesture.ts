@@ -4,7 +4,10 @@ export type Way = 'left' | 'right' | 'up' | 'down';
 export type Spot = { x: number; y: number };
 
 const SLOP = 9; // A finger is never quite still. Below this it is a tap.
-const EDGE = 22; // Phones keep the sides of the screen for going back.
+const EDGE = 22;
+/** Phones keep the sides of the screen for going back, so nothing that starts there moves sideways here. */
+export const atEdge = (event: PointerEvent) => event.pointerType === 'touch' && (event.clientX < EDGE || event.clientX > innerWidth - EDGE);
+export const sideways = (way: Way) => way === 'left' || way === 'right';
 
 /** The way a finger went, once it went far enough to tell. */
 export function wayOf(dx: number, dy: number, slop = SLOP): Way | null {
@@ -37,14 +40,29 @@ export class Speed {
   }
 }
 
+/**
+ * Keeps the browser from making something of its own of what fingers do on an element. `touch-action` alone is not
+ * enough: Chrome still takes a quick swipe for a fling, and swallows the next tap to stop it, a second later even.
+ * Returns the way to undo it.
+ */
+export function claimTouches(element: HTMLElement): () => void {
+  const claim = (event: TouchEvent) => {
+    // While someone has zoomed in on the page itself, they need the browser to get out again.
+    if (event.cancelable && element.style.touchAction !== 'auto') event.preventDefault();
+  };
+  element.addEventListener('touchmove', claim, { passive: false }); // React's own can't be.
+  return () => element.removeEventListener('touchmove', claim);
+}
+
 type Options = {
   /** Ways that lead somewhere. Any other movement is left alone. */
   ways: Way[] | ((target: HTMLElement) => Way[]);
   /** How far it has to go to count. */
   enough?: number;
+  /** `distance` is negative while the finger is behind where it started. */
   onMove: (way: Way, distance: number, target: HTMLElement) => void;
-  /** `way` is null when it was taken back. */
-  onEnd: (way: Way | null, target: HTMLElement) => void;
+  /** `way` is null when it was taken back. `speed` is what the finger still had when it left, in pixels per millisecond. */
+  onEnd: (way: Way | null, target: HTMLElement, speed: Spot) => void;
 };
 
 /**
@@ -52,23 +70,27 @@ type Options = {
  * direction with `touch-action`. What was a swipe is not a click any more.
  */
 export function useSwipe({ ways, enough = 70, onMove, onEnd }: Options) {
-  const held = useRef<{ id: number; x: number; y: number; way: Way | null; speed: Speed } | null>(null);
+  const held = useRef<{ id: number; x: number; y: number; edge: boolean; way: Way | null; speed: Speed } | null>(null);
   const swiped = useRef(false);
   const finish = (event: PointerEvent<HTMLElement>, done: boolean) => {
     const start = held.current;
     if (!start || start.id !== event.pointerId) return;
     held.current = null;
     if (!start.way) return;
+    start.speed.add(event.clientX, event.clientY, event.timeStamp);
     const speed = start.speed.get();
     const far = along(start.way, event.clientX - start.x, event.clientY - start.y);
-    onEnd(done && carries(far, along(start.way, speed.x, speed.y), enough) ? start.way : null, event.currentTarget);
+    onEnd(done && carries(far, along(start.way, speed.x, speed.y), enough) ? start.way : null, event.currentTarget, speed);
   };
   return {
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
+      if (!event.isPrimary || event.button !== 0) {
+        // A second finger. What the first one moved goes back, or it would stay where it was.
+        if (held.current?.way) onEnd(null, event.currentTarget, { x: 0, y: 0 });
+        return void (held.current = null);
+      }
       swiped.current = false;
-      if (!event.isPrimary || event.button !== 0) return void (held.current = null);
-      if (event.pointerType === 'touch' && (event.clientX < EDGE || event.clientX > innerWidth - EDGE)) return;
-      held.current = { id: event.pointerId, x: event.clientX, y: event.clientY, way: null, speed: new Speed() };
+      held.current = { id: event.pointerId, x: event.clientX, y: event.clientY, edge: atEdge(event), way: null, speed: new Speed() };
     },
     onPointerMove: (event: PointerEvent<HTMLElement>) => {
       const start = held.current;
@@ -79,12 +101,12 @@ export function useSwipe({ ways, enough = 70, onMove, onEnd }: Options) {
         const way = wayOf(dx, dy);
         if (!way) return;
         const target = event.currentTarget;
-        if (!(typeof ways === 'function' ? ways(target) : ways).includes(way)) return void (held.current = null);
+        if ((start.edge && sideways(way)) || !(typeof ways === 'function' ? ways(target) : ways).includes(way)) return void (held.current = null);
         start.way = way;
         swiped.current = true;
         target.setPointerCapture(event.pointerId);
       }
-      onMove(start.way, Math.max(0, along(start.way, dx, dy)), event.currentTarget);
+      onMove(start.way, along(start.way, dx, dy), event.currentTarget);
     },
     onPointerUp: (event: PointerEvent<HTMLElement>) => finish(event, true),
     onPointerCancel: (event: PointerEvent<HTMLElement>) => finish(event, false),
