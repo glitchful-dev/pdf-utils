@@ -8,8 +8,9 @@ export const LOOKS_AT = 224;
 /**
  * A model that finds the corners of a document in a picture of 224 by 224 pixels. Corners are fractions of
  * the picture, clockwise from the document's top left; the score is how likely there is one at all.
+ * `closeUp` says that the picture was cut out around a page, which the model has other weights for.
  */
-export type Model = (pixels: Uint8ClampedArray) => Promise<{ corners: Quad; score: number }>;
+export type Model = (pixels: Uint8ClampedArray, closeUp: boolean) => Promise<{ corners: Quad; score: number }>;
 
 export type Found = {
   quad: Quad;
@@ -51,8 +52,8 @@ export function shrink({ data, width, height }: Raster, box: Box): Uint8ClampedA
 }
 
 /** Runs the model on part of the picture. The answer is in pixels of the whole picture. */
-async function lookAt(picture: Raster, box: Box, model: Model) {
-  const { corners, score } = await model(shrink(picture, box));
+async function lookAt(picture: Raster, box: Box, model: Model, closeUp = false) {
+  const { corners, score } = await model(shrink(picture, box), closeUp);
   return { quad: corners.map((p) => ({ x: box.x + p.x * box.width, y: box.y + p.y * box.height })) as Quad, score };
 }
 
@@ -108,7 +109,7 @@ export async function findPage(picture: Raster, model: Model): Promise<Found | n
   let agreed = false;
   const box = around(quad, picture);
   if (box.width > 32 && box.height > 32) {
-    const closer = await lookAt(picture, box, model);
+    const closer = await lookAt(picture, box, model, true);
     const apart = closer.score >= 0.5 && plausible(closer.quad) ? farthest(closer.quad, quad) / Math.sqrt(area(quad)) : 1;
     agreed = apart < 0.05;
     // The closer look is sharper, unless it lost the page and found something on it instead.

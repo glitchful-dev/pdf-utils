@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { scanDocument } from 'scanic';
 import { describe, expect, it } from 'vitest';
 import { clean, inkOnly } from '../src/lib/scan/clean';
@@ -8,6 +7,7 @@ import { flatten, type Raster } from '../src/lib/scan/flatten';
 import { Follower, likeness, printOf, type Sighting } from '../src/lib/scan/follow';
 import { apply, area, farthest, flatSize, FULL, inset, isConvex, ordered, pageRatio, snapRatio, squareTo, toFractions, toPixels, turned, type Quad } from '../src/lib/scan/geometry';
 import { refine } from '../src/lib/scan/refine';
+import { fromHalf } from '../src/lib/scan/weights';
 
 const A4 = 210 / 297;
 
@@ -57,14 +57,18 @@ function scene(corners: Quad | null, { width = 480, height = 640, table = [120, 
   return { width, height, data };
 }
 
-const weights = new Uint8Array(readFileSync(createRequire(import.meta.url).resolve('scanic-ml/dist/doccornernet_lean.bin')));
+const [whole, close] = ['whole', 'close'].map((name) => {
+  const stored = readFileSync(new URL(`../src/worker/weights/${name}.bin`, import.meta.url));
+  return { name, bytes: fromHalf(new Uint16Array(new Uint8Array(stored).buffer)).buffer };
+});
 /** The real network, fed directly: there is no canvas here. */
-const model: Model = async (pixels) => {
+const model: Model = async (pixels, closeUp) => {
+  const weights = closeUp ? close : whole;
   const mean = [0.485, 0.456, 0.406];
   const spread = [0.229, 0.224, 0.225];
   const inputData = new Float32Array(LOOKS_AT * LOOKS_AT * 3).map((_, i) => (pixels[Math.floor(i / 3) * 4 + (i % 3)] / 255 - mean[i % 3]) / spread[i % 3]);
   const size = { width: LOOKS_AT, height: LOOKS_AT };
-  const ml = { modelBytes: weights, inputData, numThreads: 1, minScore: 0 };
+  const ml = { modelUrl: weights.name, modelBytes: weights.bytes, inputData, numThreads: 1, minScore: 0 };
   const { corners, score } = await scanDocument(size as never, { detector: 'ml', ml });
   const { topLeft, topRight, bottomRight, bottomLeft } = corners!;
   return { corners: toFractions([topLeft, topRight, bottomRight, bottomLeft], size), score: score! };

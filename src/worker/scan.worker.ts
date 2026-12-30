@@ -1,13 +1,13 @@
 import { zlibSync } from 'fflate';
 import { clean, inkOnly } from '../lib/scan/clean';
-import { findPage, LOOKS_AT, type Found } from '../lib/scan/detect';
+import { findPage, type Found } from '../lib/scan/detect';
 import { flatten, type Raster } from '../lib/scan/flatten';
 import { likeness, printOf, SAME, type Sighting } from '../lib/scan/follow';
 import { flatSize, inset, toPixels, turned, type Quad } from '../lib/scan/geometry';
 import type { ScanPage, ScanPdfOptions } from '../lib/scan/pdf';
 import type { Finish, Finished, Photo, Sheet } from '../lib/scan/sheet';
 import type { PageText } from '../lib/scan/text';
-import { model } from './corners';
+import { loadModel, model } from './corners';
 
 export type ScanJob =
   | { op: 'warm'; toBuild: boolean }
@@ -213,7 +213,7 @@ const toPage = ({ sheet: { kind, bytes, width, height }, text }: { sheet: Sheet;
 
 /** Loads everything there is to load, so that scanning goes on when the connection doesn't. */
 async function warm(toBuild: boolean) {
-  await Promise.all([model(new Uint8ClampedArray(LOOKS_AT * LOOKS_AT * 4)), toBuild && pdf()]);
+  await Promise.all([loadModel(), toBuild && pdf()]);
   return null;
 }
 
