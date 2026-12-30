@@ -7,11 +7,14 @@ import wholeUrl from './weights/whole.bin?url';
 
 const urls: Record<Eye, string> = { whole: wholeUrl, close: closeUrl, second: secondUrl };
 const loaded: Partial<Record<Eye, Promise<Float32Array<ArrayBuffer>>>> = {};
+const arrived = new Set<Eye>();
 
 function weightsOf(eye: Eye) {
-  const loading = (loaded[eye] ??= fetch(new URL(urls[eye], import.meta.url)).then(async (reply) => {
+  const loading = (loaded[eye] ??= fetch(new URL(urls[eye], import.meta.url), { signal: AbortSignal.timeout(30_000) }).then(async (reply) => {
     if (!reply.ok) throw new Error(`The page finder can’t be loaded (${reply.status}).`);
-    return fromHalf(new Uint16Array(await reply.arrayBuffer()));
+    const weights = fromHalf(new Uint16Array(await reply.arrayBuffer()));
+    arrived.add(eye);
+    return weights;
   }));
   loading.catch(() => delete loaded[eye]); // So that the next look tries again.
   return loading;
@@ -31,6 +34,15 @@ export const model: Model = async (pixels, eye) => {
   if (!corners) throw new Error('No answer from the page finder.');
   const quad = [corners.topLeft, corners.topRight, corners.bottomRight, corners.bottomLeft] as Quad;
   return { corners: toFractions(quad, { width: LOOKS_AT, height: LOOKS_AT }), score: score ?? 0 };
+};
+
+/** The same for a running camera, which has better things to do than wait for a second opinion that is still on its way. */
+export const liveModel: Model = async (pixels, eye) => {
+  if (eye === 'second' && !arrived.has(eye)) {
+    void weightsOf(eye); // For later, should the first try have failed.
+    throw new Error('No second opinion yet.');
+  }
+  return model(pixels, eye);
 };
 
 /** Loads all of it, so that looking for pages goes on when the connection doesn't. What every look needs comes first. */

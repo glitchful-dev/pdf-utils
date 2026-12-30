@@ -148,6 +148,18 @@ describe('finding a page', () => {
     expect(asked).toContain('second');
   });
 
+  it('is not sure of a page when one of the looks saw something else', async () => {
+    // So big that a closer look shows the whole picture again, and the same in the mirror.
+    const page = inset(FULL, 0.1);
+    const seeing = (closer: Quad): Model => {
+      let looks = 0;
+      return async () => ({ corners: ++looks === 2 ? closer : page, score: 0.9 });
+    };
+    const picture = scene(toPixels(page, size));
+    expect((await findPage(picture, seeing(page), true))?.sure).toBe(true);
+    expect((await findPage(picture, seeing(inset(FULL, 0.8)), true))?.sure).toBe(false);
+  });
+
   it('finds nothing on an empty table', async () => {
     expect(await findPage(scene(null), model)).toBeNull();
   });

@@ -124,7 +124,7 @@ const apart = (a: Quad, b: Quad) => farthest(a, b) / Math.sqrt(area(b));
 
 type Outline = {
   quad: Quad;
-  /** How far the first look and the closer one are apart, as a share of the page's size. */
+  /** How far the first look and the closer one are apart, as a share of the page's size. Infinite when it saw something else. */
   steady: number;
   /** How far the last looks are apart. Where the page is hard to tell, the mirror shows another one. */
   spread: number;
@@ -151,8 +151,8 @@ async function outline(picture: Raster, model: Model, far: Eye, near: Eye, quick
   let { quad } = first;
   const closer = await lookCloser(picture, quad, model, near);
   if (closer.score < 0.5) return null;
-  if (fits(closer, quad)) quad = closer.quad;
-  const steady = apart(quad, first.quad);
+  const steady = fits(closer, quad) ? apart(closer.quad, quad) : Infinity;
+  if (steady < Infinity) quad = closer.quad;
 
   // Once more around the better outline, and in the mirror.
   const looks = [await lookCloser(picture, quad, model, near, true)];
@@ -178,8 +178,9 @@ const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0)
 /** Finds the outline of a page. `quick` is for a running camera, where the next picture comes soon anyway. */
 export async function findPage(picture: Raster, model: Model, quick = false): Promise<Found | null> {
   let page = await outline(picture, model, 'whole', 'close', quick);
-  // The first two sets of weights know pages under folded ones, the third is better at some of everything else.
-  if (!page || page.spread > 0.005) {
+  // The first two sets of weights know pages under folded ones, the third is better at some of everything else. A
+  // camera asks it less often, to keep up.
+  if (!page || page.spread > (quick ? 0.01 : 0.005)) {
     const other = await outline(picture, model, 'second', 'second', quick).catch(() => null); // It does without.
     if (other && (!page || (other.support > page.support && other.spread < page.spread - 0.005))) page = other;
   }

@@ -7,7 +7,7 @@ import { flatSize, inset, toPixels, turned, type Quad } from '../lib/scan/geomet
 import type { ScanPage, ScanPdfOptions } from '../lib/scan/pdf';
 import type { Finish, Finished, Photo, Sheet } from '../lib/scan/sheet';
 import type { PageText } from '../lib/scan/text';
-import { loadModel, model } from './corners';
+import { liveModel, loadModel, model } from './corners';
 
 export type ScanJob =
   | { op: 'warm'; toBuild: boolean }
@@ -86,12 +86,12 @@ async function rasterOf(id: string, photo: Photo): Promise<Raster> {
 }
 
 /** Looks for the page in a smaller copy, where paper and table differ more than grain and print do. */
-async function look(source: CanvasImageSource, width: number, height: number, longest: number, quick = false) {
+async function look(source: CanvasImageSource, width: number, height: number, longest: number, live = false) {
   const scale = Math.min(1, longest / Math.max(width, height));
   const { canvas, context } = draw(source, Math.round(width * scale), Math.round(height * scale));
   const small = context.getImageData(0, 0, canvas.width, canvas.height);
   release(canvas);
-  return { small, found: await findPage(small, model, quick) };
+  return { small, found: await findPage(small, live ? liveModel : model, live) };
 }
 
 async function see(frame: ImageBitmap): Promise<Sighting> {
