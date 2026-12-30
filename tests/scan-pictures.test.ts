@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { scanDocument } from 'scanic';
 import { describe, expect, it } from 'vitest';
 import { clean, inkOnly } from '../src/lib/scan/clean';
-import { findPage, LOOKS_AT, type Model } from '../src/lib/scan/detect';
+import { findPage, LOOKS_AT, type Eye, type Model } from '../src/lib/scan/detect';
 import { flatten, type Raster } from '../src/lib/scan/flatten';
 import { Follower, likeness, printOf, type Sighting } from '../src/lib/scan/follow';
 import { apply, area, farthest, flatSize, FULL, inset, isConvex, ordered, pageRatio, snapRatio, squareTo, toFractions, toPixels, turned, type Quad } from '../src/lib/scan/geometry';
@@ -27,8 +27,12 @@ function seen(width: number, height: number, tilt: [number, number, number], pic
 let seed = 1;
 const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 2;
 
-/** A sheet with lines of writing on a wooden table, lit from one side by a warm lamp. `lines` tells sheets apart. */
-function scene(corners: Quad | null, { width = 480, height = 640, table = [120, 84, 56], lines = 7 } = {}): Raster {
+/**
+ * A sheet with lines of writing on a wooden table, lit from one side by a warm lamp. `lines` tells sheets apart.
+ * With `fold`, a sheet stapled on top of it is turned over at its top left corner, along a crease that starts this far
+ * along the two edges. What shows of that one is its blank back.
+ */
+function scene(corners: Quad | null, { width = 480, height = 640, table = [120, 84, 56], lines = 7, fold = null as [number, number] | null } = {}): Raster {
   const data = new Uint8ClampedArray(width * height * 4);
   const side = (p: { x: number; y: number }, i: number) => {
     const [a, b] = [corners![i], corners![(i + 1) % 4]];
@@ -40,7 +44,7 @@ function scene(corners: Quad | null, { width = 480, height = 640, table = [120, 
     for (let x = 0; x < width; x++, at += 4) {
       const p = { x: x + 0.5, y: y + 0.5 };
       let color = table.map((v) => v + 8 * Math.sin(y / 3 + Math.sin(x / 60) * 4) + 4 * noise());
-      if (m && [0, 1, 2, 3].every((n) => side(p, n) > 0)) {
+      if (m) {
         // The other way round: from the picture to the sheet.
         const X = (e * i - f * h) * p.x + (c * h - b * i) * p.y + (b * f - c * e);
         const Y = (f * g - d * i) * p.x + (a * i - c * g) * p.y + (c * d - a * f);
@@ -48,7 +52,12 @@ function scene(corners: Quad | null, { width = 480, height = 640, table = [120, 
         const [u, v] = [X / W, Y / W];
         const row = (v - 0.1) * 26;
         const ink = u > 0.12 && u < 0.88 && v > 0.1 && v < 0.85 && row % 1 < 0.4 && (Math.floor(row) * 5 + Math.floor(u * 24)) % lines > 1;
-        color = (ink ? [45, 45, 60] : [238, 236, 230]).map((k) => k + 2 * noise());
+        if ([0, 1, 2, 3].every((n) => side(p, n) > 0)) color = (ink ? [45, 45, 60] : [238, 236, 230]).map((k) => k + 2 * noise());
+        // Past the crease lies whatever is as far on its other side, on a sheet as wide as 1 and as high as 1 / A4.
+        const [cu, cv] = fold ? [1 / fold[0], A4 / fold[1]] : [0, 0];
+        const past = 1 - u * cu - (v / A4) * cv;
+        const [U, V] = [u + (2 * past * cu) / (cu * cu + cv * cv), (v / A4 + (2 * past * cv) / (cu * cu + cv * cv)) * A4];
+        if (fold && past > 0 && U > 0 && U < 1 && V > 0 && V < 1) color = [226, 224, 219].map((k) => k - 45 * Math.exp(-past * 5) + 2 * noise());
       }
       const light = 1.02 - 0.4 * (x / width) - 0.15 * (y / height);
       data.set([color[0] * light, color[1] * light * 0.95, color[2] * light * 0.82, 255], at);
@@ -57,18 +66,15 @@ function scene(corners: Quad | null, { width = 480, height = 640, table = [120, 
   return { width, height, data };
 }
 
-const [whole, close] = ['whole', 'close'].map((name) => {
-  const stored = readFileSync(new URL(`../src/worker/weights/${name}.bin`, import.meta.url));
-  return { name, bytes: fromHalf(new Uint16Array(new Uint8Array(stored).buffer)).buffer };
-});
+const weightsOf = (eye: Eye) => fromHalf(new Uint16Array(new Uint8Array(readFileSync(new URL(`../src/worker/weights/${eye}.bin`, import.meta.url))).buffer)).buffer;
+const weights: Record<Eye, ArrayBuffer> = { whole: weightsOf('whole'), close: weightsOf('close'), second: weightsOf('second') };
 /** The real network, fed directly: there is no canvas here. */
-const model: Model = async (pixels, closeUp) => {
-  const weights = closeUp ? close : whole;
+const model: Model = async (pixels, eye) => {
   const mean = [0.485, 0.456, 0.406];
   const spread = [0.229, 0.224, 0.225];
   const inputData = new Float32Array(LOOKS_AT * LOOKS_AT * 3).map((_, i) => (pixels[Math.floor(i / 3) * 4 + (i % 3)] / 255 - mean[i % 3]) / spread[i % 3]);
   const size = { width: LOOKS_AT, height: LOOKS_AT };
-  const ml = { modelUrl: weights.name, modelBytes: weights.bytes, inputData, numThreads: 1, minScore: 0 };
+  const ml = { modelUrl: eye, modelBytes: weights[eye], inputData, numThreads: 1, minScore: 0 };
   const { corners, score } = await scanDocument(size as never, { detector: 'ml', ml });
   const { topLeft, topRight, bottomRight, bottomLeft } = corners!;
   return { corners: toFractions([topLeft, topRight, bottomRight, bottomLeft], size), score: score! };
@@ -105,6 +111,13 @@ describe('the shape of a page', () => {
   });
 });
 
+describe('stored weights', () => {
+  it('are unpacked from half precision', () => {
+    const stored = new Uint16Array([0x0000, 0x3c00, 0xc000, 0x7bff, 0x0001, 0x8200, 0x3555]);
+    expect([...fromHalf(stored)]).toEqual([0, 1, -2, 65504, 2 ** -24, -(2 ** -15), 0.333251953125]);
+  });
+});
+
 describe('finding a page', () => {
   it('puts the border on the edges of the sheet', async () => {
     for (const table of [[120, 84, 56], [40, 42, 48], [205, 200, 192]]) {
@@ -112,6 +125,27 @@ describe('finding a page', () => {
       expect(found?.sure).toBe(true);
       expect(farthest(toPixels(found!.quad, size), tilted) / diagonal(tilted)).toBeLessThan(0.006);
     }
+  });
+
+  it('finds the second page of a stapled set, with the first one turned over across its corner', async () => {
+    for (const table of [[120, 84, 56], [40, 42, 48]]) {
+      const page = seen(210, 297, [0.25, 0.1, 0.05], size, 620);
+      const found = await findPage(scene(page, { table, fold: [0.3, 0.3] }), model);
+      expect(farthest(toPixels(found!.quad, size), page) / diagonal(page)).toBeLessThan(0.01);
+    }
+  });
+
+  it('goes on without the second opinion when it can’t be loaded', async () => {
+    const asked: Eye[] = [];
+    const alone: Model = async (pixels, eye) => {
+      asked.push(eye);
+      if (eye === 'second') throw new Error('offline');
+      const { corners, score } = await model(pixels, eye);
+      // Another answer each time, as for a page that is hard to tell.
+      return { corners: corners.map(({ x, y }) => ({ x: x + asked.length * 0.004, y })) as Quad, score };
+    };
+    expect(await findPage(scene(tilted), alone)).not.toBeNull();
+    expect(asked).toContain('second');
   });
 
   it('finds nothing on an empty table', async () => {

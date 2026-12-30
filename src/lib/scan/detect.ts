@@ -6,15 +6,20 @@ import { refine } from './refine';
 export const LOOKS_AT = 224;
 
 /**
+ * What the model looks with: `whole` was trained on pictures that may show anything, `close` on ones cut out
+ * around a page, and `second` is for a second opinion on either.
+ */
+export type Eye = 'whole' | 'close' | 'second';
+
+/**
  * A model that finds the corners of a document in a picture of 224 by 224 pixels. Corners are fractions of
  * the picture, clockwise from the document's top left; the score is how likely there is one at all.
- * `closeUp` says that the picture was cut out around a page, which the model has other weights for.
  */
-export type Model = (pixels: Uint8ClampedArray, closeUp: boolean) => Promise<{ corners: Quad; score: number }>;
+export type Model = (pixels: Uint8ClampedArray, eye: Eye) => Promise<{ corners: Quad; score: number }>;
 
 export type Found = {
   quad: Quad;
-  /** Whether both looks agree and its sides lie on real edges. If not, it may be right, but someone should check. */
+  /** Whether all looks agree and its sides lie on real edges. If not, it may be right, but someone should check. */
   sure: boolean;
 };
 
@@ -54,8 +59,8 @@ export function shrink({ data, width, height }: Raster, box: Box): Uint8ClampedA
 type Look = { quad: Quad; score: number };
 
 /** Runs the model on part of the picture. The answer is in pixels of the whole picture. */
-async function lookAt(picture: Raster, box: Box, model: Model): Promise<Look> {
-  const { corners, score } = await model(shrink(picture, box), false);
+async function lookAt(picture: Raster, box: Box, model: Model, eye: Eye): Promise<Look> {
+  const { corners, score } = await model(shrink(picture, box), eye);
   return { quad: corners.map((p) => ({ x: box.x + p.x * box.width, y: box.y + p.y * box.height })) as Quad, score };
 }
 
@@ -68,10 +73,10 @@ function mirrored(pixels: Uint8ClampedArray): Uint8ClampedArray {
 }
 
 /** Looks closely at what lies around an outline, also in the mirror if asked to. The corners keep the outline's order. */
-async function lookCloser(picture: Raster, quad: Quad, model: Model, mirror = false): Promise<Look> {
+async function lookCloser(picture: Raster, quad: Quad, model: Model, eye: Eye, mirror = false): Promise<Look> {
   const box = around(quad, picture);
   const pixels = shrink(picture, box);
-  const { corners, score } = await model(mirror ? mirrored(pixels) : pixels, true);
+  const { corners, score } = await model(mirror ? mirrored(pixels) : pixels, eye);
   const seen = corners.map((p) => ({ x: box.x + (mirror ? 1 - p.x : p.x) * box.width, y: box.y + p.y * box.height }));
   if (mirror) seen.reverse(); // Still clockwise.
   return { quad: inOrderOf(quad, seen as Quad), score };
@@ -117,22 +122,26 @@ function inOrderOf(like: Quad, quad: Quad): Quad {
 /** How far apart two outlines are at their worst corner, as a share of the page's size. */
 const apart = (a: Quad, b: Quad) => farthest(a, b) / Math.sqrt(area(b));
 
-/*
- * Tried on 943 photos and video frames with known corners, among them 50 without any document. The numbers
- * below come from there. Pages on a desk were found in 97 of 100 frames, with the worst corner typically off
- * by 0.7% of the page, and nothing was found where there was nothing.
- */
+type Outline = {
+  quad: Quad;
+  /** How far the first look and the closer one are apart, as a share of the page's size. */
+  steady: number;
+  /** How far the last looks are apart. Where the page is hard to tell, the mirror shows another one. */
+  spread: number;
+  /** How much of the outline lies on real edges. */
+  support: number;
+};
 
 /**
- * Finds the outline of a page: a look at the whole picture, closer looks at the page, then its exact edges.
- * `quick` leaves out what makes little difference while a camera is running.
+ * A look at the whole picture, closer looks at the page, then its exact edges. `quick` leaves out the look that
+ * makes the least difference.
  */
-export async function findPage(picture: Raster, model: Model, quick = false): Promise<Found | null> {
+async function outline(picture: Raster, model: Model, far: Eye, near: Eye, quick: boolean): Promise<Outline | null> {
   const { width, height } = picture;
-  let first = await lookAt(picture, { x: 0, y: 0, width, height }, model);
+  let first = await lookAt(picture, { x: 0, y: 0, width, height }, model, far);
   if (first.score < 0.5) {
     // Something as small as a card is clearer when the edges of the picture are left out.
-    first = await lookAt(picture, middle(picture, 0.6), model);
+    first = await lookAt(picture, middle(picture, 0.6), model, far);
     if (first.score < 0.8) return null;
   }
   if (!plausible(first.quad)) return null;
@@ -140,21 +149,41 @@ export async function findPage(picture: Raster, model: Model, quick = false): Pr
   // The first look knows where the page is, the closer ones know its corners.
   const fits = ({ quad, score }: Look, before: Quad) => score >= 0.5 && plausible(quad) && apart(quad, before) < 0.4;
   let { quad } = first;
-  const closer = await lookCloser(picture, quad, model);
+  const closer = await lookCloser(picture, quad, model, near);
   if (closer.score < 0.5) return null;
   if (fits(closer, quad)) quad = closer.quad;
   const steady = apart(quad, first.quad);
 
-  // Once more around the better outline, and in the mirror. Where the page is hard to tell, the two disagree.
-  const looks = [await lookCloser(picture, quad, model, true)];
-  if (!quick) looks.push(await lookCloser(picture, quad, model));
+  // Once more around the better outline, and in the mirror.
+  const looks = [await lookCloser(picture, quad, model, near, true)];
+  if (!quick) looks.push(await lookCloser(picture, quad, model, near));
   const good = looks.filter((look) => fits(look, quad)).map((look) => look.quad);
   if (quick) good.push(quad);
   if (good.length) quad = quad.map((_, i) => ({ x: mean(good.map((q) => q[i].x)), y: mean(good.map((q) => q[i].y)) })) as Quad;
   const spread = good.length > 1 ? Math.max(...good.map((q) => apart(q, quad))) : Infinity;
 
-  const exact = refine(picture, quad);
-  return { quad: toFractions(exact.quad, picture), sure: steady < 0.05 && spread < 0.01 && exact.support > 0.5 };
+  const { quad: exact, support } = refine(picture, quad);
+  return { quad: exact, steady, spread, support };
 }
 
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+
+/*
+ * Tried on 943 photos and video frames with known corners, among them 50 without any document, and on 64 photos of
+ * stapled sets, pads and piles. The numbers here come from there. Pages on a tidy desk were found in all of 288 frames,
+ * with the worst corner typically off by 0.5% of the page. Of 17 second pages with the first one folded over a corner,
+ * 13 were off by less than 4%, where the second opinion alone gets 1. Papers lying all over each other are still hard.
+ */
+
+/** Finds the outline of a page. `quick` is for a running camera, where the next picture comes soon anyway. */
+export async function findPage(picture: Raster, model: Model, quick = false): Promise<Found | null> {
+  let page = await outline(picture, model, 'whole', 'close', quick);
+  // The first two sets of weights know pages under folded ones, the third is better at some of everything else.
+  if (!page || page.spread > 0.005) {
+    const other = await outline(picture, model, 'second', 'second', quick).catch(() => null); // It does without.
+    if (other && (!page || (other.support > page.support && other.spread < page.spread - 0.005))) page = other;
+  }
+  if (!page) return null;
+  const { quad, steady, spread, support } = page;
+  return { quad: toFractions(quad, picture), sure: steady < 0.05 && spread < 0.01 && support > 0.5 };
+}

@@ -25,12 +25,16 @@ keep them), and any change to a digitally signed PDF makes its signature invalid
   each time it starts. To be asked only once, turn off "Open as Web App" when adding it, and set Camera to Allow in Safari's settings for the site.
 - **Pages are kept on the device** while a scan is unfinished, so a reload loses nothing. "Start new scan" and "Remove" delete them for good a
   minute later, or when the page is closed. The PDF is the copy to keep: browsers clear what they store for sites that aren't visited.
-- **Text** is recognised in Czech and English. The first scan downloads about 7 MB for that, and 2 MB for finding pages. If the connection is
+- **Text** is recognised in Czech and English. The first scan downloads about 7 MB for that, and 3 MB for finding pages. If the connection is
   lost once scanning has started, it goes on, and the PDF only can't be searched. Opening the site needs a connection.
-- **Weak spots**: a page half covered by other things may need its corners set by hand, and curled or folded paper is not flattened.
+- **Stapled sets** can stay stapled: turn a page over and scan the next one. The corner under the fold is worked out from the rest.
+- **Weak spots**: pages in an untidy pile, on a pad or on a clipboard with sheets flipped over its top may need their corners set by hand, and
+  curled or folded paper is not flattened.
 
 Pages are found by [DocCornerNet](https://github.com/mapo80/DocCornerNet-CoordClass), a small neural network, in the engine of
-[scanic](https://github.com/marquaye/scanic). Both are MIT licensed; the pictures it was trained on have mixed terms of their own. Text is read by
+[scanic](https://github.com/marquaye/scanic). Both are MIT licensed; the pictures it was trained on have mixed terms of their own. Of the three sets
+of weights in `src/worker/weights`, `second` is scanic's own (scanic-ml 0.3.0). `whole` and `close` are trained further from it: on pictures of
+stapled sets and piles rendered for this, and on the pictures it was made with, less those for research only. Text is read by
 [Tesseract](https://github.com/naptha/tesseract.js).
 
 ## How it works

@@ -86,16 +86,16 @@ async function rasterOf(id: string, photo: Photo): Promise<Raster> {
 }
 
 /** Looks for the page in a smaller copy, where paper and table differ more than grain and print do. */
-async function look(source: CanvasImageSource, width: number, height: number, longest: number) {
+async function look(source: CanvasImageSource, width: number, height: number, longest: number, quick = false) {
   const scale = Math.min(1, longest / Math.max(width, height));
   const { canvas, context } = draw(source, Math.round(width * scale), Math.round(height * scale));
   const small = context.getImageData(0, 0, canvas.width, canvas.height);
   release(canvas);
-  return { small, found: await findPage(small, model) };
+  return { small, found: await findPage(small, model, quick) };
 }
 
 async function see(frame: ImageBitmap): Promise<Sighting> {
-  const { small, found } = await look(frame, frame.width, frame.height, 640);
+  const { small, found } = await look(frame, frame.width, frame.height, 640, true);
   frame.close();
   let light = 0;
   for (let p = 0; p < small.data.length; p += 404) light += small.data[p + 1];
