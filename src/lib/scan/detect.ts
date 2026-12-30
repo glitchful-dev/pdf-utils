@@ -1,5 +1,6 @@
 import type { Raster } from './flatten';
 import { area, distance, farthest, isConvex, toFractions, type Quad, type Size } from './geometry';
+import { movesFor, trust } from './hidden';
 import { refine } from './refine';
 
 /** Side of the square picture the model looks at. */
@@ -168,11 +169,25 @@ async function outline(picture: Raster, model: Model, far: Eye, near: Eye, quick
 
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
+/** Moves a covered corner to where its two sides lead, if that fits well and a closer look around the new outline agrees. */
+async function uncover(picture: Raster, page: Outline, model: Model): Promise<Outline> {
+  let best = { page, likely: 0.6 };
+  for (const move of movesFor(picture, page.quad)) {
+    const { quad, support } = refine(picture, move.quad);
+    const again = await lookCloser(picture, quad, model, 'close');
+    const [before, now, seen] = [page.quad, quad, again.quad].map((q) => q[move.corner]);
+    const likely = trust(move, support, distance(seen, now) / (distance(now, before) || 1));
+    if (likely > best.likely) best = { page: { ...page, quad, support }, likely };
+  }
+  return best.page;
+}
+
 /*
- * Tried on 943 photos and video frames with known corners, among them 50 without any document, and on 64 photos of
+ * Tried on 943 photos and video frames with known corners, among them 50 without any document, and on 162 photos of
  * stapled sets, pads and piles. The numbers here come from there. Pages on a tidy desk were found in all of 288 frames,
- * with the worst corner typically off by 0.5% of the page. Of 17 second pages with the first one folded over a corner,
- * 13 were off by less than 4%, where the second opinion alone gets 1. Papers lying all over each other are still hard.
+ * with the worst corner typically off by 0.5% of the page. Of 87 photos of a page with an earlier one folded over its
+ * corner, 78% are off by less than 4%, where the second opinion alone gets 20%. Papers lying all over each other are
+ * still hard.
  */
 
 /** Finds the outline of a page. `quick` is for a running camera, where the next picture comes soon anyway. */
@@ -185,6 +200,6 @@ export async function findPage(picture: Raster, model: Model, quick = false): Pr
     if (other && (!page || (other.support > page.support && other.spread < page.spread - 0.005))) page = other;
   }
   if (!page) return null;
-  const { quad, steady, spread, support } = page;
+  const { quad, steady, spread, support } = await uncover(picture, page, model);
   return { quad: toFractions(quad, picture), sure: steady < 0.05 && spread < 0.01 && support > 0.5 };
 }

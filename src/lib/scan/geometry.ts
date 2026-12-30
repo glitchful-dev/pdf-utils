@@ -111,7 +111,7 @@ export function pageRatio(corners: Quad, { width, height }: Size): number {
 }
 
 /** Paper sizes people scan, short side over long side. */
-const PAPERS = [
+export const PAPERS = [
   { ratio: 210 / 297, within: 0.035 }, // A4, and A5, A3…
   { ratio: 8.5 / 11, within: 0.03 },
   { ratio: 8.5 / 14, within: 0.02 },

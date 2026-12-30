@@ -6,6 +6,7 @@ import { findPage, LOOKS_AT, type Eye, type Model } from '../src/lib/scan/detect
 import { flatten, type Raster } from '../src/lib/scan/flatten';
 import { Follower, likeness, printOf, type Sighting } from '../src/lib/scan/follow';
 import { apply, area, farthest, flatSize, FULL, inset, isConvex, ordered, pageRatio, snapRatio, squareTo, toFractions, toPixels, turned, type Quad } from '../src/lib/scan/geometry';
+import { movesFor, trust } from '../src/lib/scan/hidden';
 import { refine } from '../src/lib/scan/refine';
 import { fromHalf } from '../src/lib/scan/weights';
 
@@ -133,6 +134,23 @@ describe('finding a page', () => {
       const found = await findPage(scene(page, { table, fold: [0.3, 0.3] }), model);
       expect(farthest(toPixels(found!.quad, size), page) / diagonal(page)).toBeLessThan(0.01);
     }
+  });
+
+  it('puts a covered corner where its two sides lead', () => {
+    const page = seen(210, 297, [0.25, 0.1, 0.05], size, 620);
+    const picture = scene(page, { fold: [0.3, 0.3] });
+    // Cut off where the folded sheet begins, as the page finder may do.
+    const cut = [{ x: page[0].x + 12, y: page[0].y + 14 }, page[1], page[2], page[3]] as Quad;
+    const [move] = movesFor(picture, cut);
+    const { quad, support } = refine(picture, move.quad);
+    expect(move.corner).toBe(0);
+    expect(farthest(quad, page) / diagonal(page)).toBeLessThan(0.006);
+    expect(trust(move, support, 0.5)).toBeGreaterThan(0.6);
+  });
+
+  it('leaves the corners of an uncovered page alone', () => {
+    for (const table of [[120, 84, 56], [40, 42, 48], [205, 200, 192]]) expect(movesFor(scene(tilted, { table }), tilted)).toEqual([]);
+    expect(movesFor(scene(null), [{ x: 5, y: 5 }, { x: 30, y: 5 }, { x: 30, y: 30 }, { x: 5, y: 30 }])).toEqual([]);
   });
 
   it('goes on without the second opinion when it can’t be loaded', async () => {
