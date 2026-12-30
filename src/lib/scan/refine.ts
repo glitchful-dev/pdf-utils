@@ -17,7 +17,7 @@ function sample({ data, width, height }: Raster, px: number, py: number, channel
 }
 
 /** Finds the page's real edge near the line from `a` to `b`, by looking across it in many places. */
-function findSide(image: Raster, a: Point, b: Point, reach: number): Side | null {
+export function findSide(image: Raster, a: Point, b: Point, reach: number): Side | null {
   const length = distance(a, b);
   if (length < 20) return null;
   const along = { x: (b.x - a.x) / length, y: (b.y - a.y) / length };

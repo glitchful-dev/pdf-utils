@@ -109,7 +109,12 @@ export function trim(page: Quad, { width, height }: Size): Quad {
 }
 
 /** Focal length of a phone's main camera, as a share of the picture's long side. */
-const PHONE_LENS = 0.77;
+export const PHONE_LENS = 0.77;
+
+/** A direction as seen from the camera: to the right, down and away from it. */
+export type Direction = [number, number, number];
+export const cross = (a: Direction, b: Direction): Direction => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+export const dot = (a: Direction, b: Direction) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /**
  * Width of the real page divided by its height, worked out from how its sides converge (Zhang and He,
@@ -118,15 +123,12 @@ const PHONE_LENS = 0.77;
  */
 export function pageRatio(corners: Quad, { width, height }: Size): number {
   const [tl, tr, br, bl] = corners;
-  type V = [number, number, number];
-  const at = (p: Point): V => [p.x - width / 2, p.y - height / 2, 1];
-  const cross = (a: V, b: V): V => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-  const dot = (a: V, b: V) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const at = (p: Point): Direction => [p.x - width / 2, p.y - height / 2, 1];
   const [m1, m2, m3, m4] = [at(tl), at(tr), at(bl), at(br)];
   const k2 = dot(cross(m1, m4), m3) / dot(cross(m2, m4), m3);
   const k3 = dot(cross(m1, m4), m2) / dot(cross(m3, m4), m2);
-  const across: V = [k2 * m2[0] - m1[0], k2 * m2[1] - m1[1], k2 - 1];
-  const down: V = [k3 * m3[0] - m1[0], k3 * m3[1] - m1[1], k3 - 1];
+  const across: Direction = [k2 * m2[0] - m1[0], k2 * m2[1] - m1[1], k2 - 1];
+  const down: Direction = [k3 * m3[0] - m1[0], k3 * m3[1] - m1[1], k3 - 1];
 
   // The picture tells the focal length only when both pairs of sides converge. A phone tilted straight
   // over a page shows one pair, so there a typical lens stands in.
@@ -134,7 +136,7 @@ export function pageRatio(corners: Quad, { width, height }: Size): number {
   const measured = Math.sqrt(-(across[0] * down[0] + across[1] * down[1]) / (across[2] * down[2])) / long;
   const converge = Math.min(Math.abs(across[2]), Math.abs(down[2])) > 0.05;
   const lens = (converge && measured > 0.55 && measured < 1.3 ? measured : PHONE_LENS) * long;
-  const length = (n: V) => Math.hypot(n[0] / lens, n[1] / lens, n[2]);
+  const length = (n: Direction) => Math.hypot(n[0] / lens, n[1] / lens, n[2]);
   return length(across) / length(down);
 }
 

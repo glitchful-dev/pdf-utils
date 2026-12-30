@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { scanDocument } from 'scanic';
 import { describe, expect, it } from 'vitest';
+import { goOn } from '../src/lib/scan/beyond';
 import { clean, inkOnly } from '../src/lib/scan/clean';
 import { findPage, LOOKS_AT, type Eye, type Model } from '../src/lib/scan/detect';
 import { flatten, type Raster } from '../src/lib/scan/flatten';
@@ -68,7 +69,7 @@ function scene(corners: Quad | null, { width = 480, height = 640, table = [120, 
 }
 
 const weightsOf = (eye: Eye) => fromHalf(new Uint16Array(new Uint8Array(readFileSync(new URL(`../src/worker/weights/${eye}.bin`, import.meta.url))).buffer)).buffer;
-const weights: Record<Eye, ArrayBuffer> = { whole: weightsOf('whole'), close: weightsOf('close'), second: weightsOf('second') };
+const weights: Record<Eye, ArrayBuffer> = { whole: weightsOf('whole'), close: weightsOf('close'), second: weightsOf('second'), beyond: weightsOf('beyond') };
 /** The real network, fed directly: there is no canvas here. */
 const model: Model = async (pixels, eye) => {
   const mean = [0.485, 0.456, 0.406];
@@ -89,9 +90,10 @@ const tilted = seen(210, 297, [0.35, 0.2, 0.08]);
 function closeUp(quad: Quad, around: Quad): Quad {
   const all = toPixels(around, size);
   const [xs, ys] = [all.map((p) => p.x), all.map((p) => p.y)];
-  const [left, top, wide, high] = [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
-  const room = 0.14 * Math.max(wide, high);
-  return toPixels(quad, size).map((p) => ({ x: (p.x - left + room) / (wide + 2 * room), y: (p.y - top + room) / (high + 2 * room) })) as Quad;
+  const room = 0.14 * Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+  const [left, top] = [Math.max(0, Math.min(...xs) - room), Math.max(0, Math.min(...ys) - room)];
+  const [right, bottom] = [Math.min(size.width, Math.max(...xs) + room), Math.min(size.height, Math.max(...ys) + room)];
+  return toPixels(quad, size).map((p) => ({ x: (p.x - left) / (right - left), y: (p.y - top) / (bottom - top) })) as Quad;
 }
 const inMirror = (quad: Quad) => quad.map(({ x, y }) => ({ x: 1 - x, y })).reverse() as Quad;
 
@@ -145,6 +147,22 @@ describe('a page that goes on outside of the photo', () => {
     expect(below[1]).toBeLessThan(Math.max(steep[2].y, steep[3].y));
   });
 
+  // The same sheet, slid along the table until some of it is out of sight.
+  const table = squareTo(seen(210, 297, [0.35, 0.25, 0.1], size, 300));
+  const slid = (x: number, y: number) => [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => apply(table, { x: 0.08 + 0.84 * u + x, y: 0.08 + 0.84 * v + y })) as Quad;
+  const within = (quad: Quad) => quad.map((p) => ({ x: Math.min(size.width, Math.max(0, p.x)), y: Math.min(h, Math.max(0, p.y)) })) as Quad;
+
+  it('goes on the way its sides lead, also where none of a side can be seen', () => {
+    for (const [x, y] of [[0, 0.6], [0, -0.4], [0.35, 0], [-0.5, 0]]) {
+      const page = slid(x, y);
+      const stops = within(page);
+      const further = trim(goOn(scene(page), stops), size);
+      expect(farthest(further, trim(page, size)) / diagonal(page)).toBeLessThan(0.06);
+    }
+    // One that can be seen as a whole stays as it is.
+    expect(farthest(goOn(scene(tilted), tilted), tilted)).toBeLessThan(1);
+  });
+
   it('gets blank paper there instead of stripes', () => {
     const page = [{ x: 40, y: 200 }, { x: 440, y: 200 }, { x: 440, y: 780 }, { x: 40, y: 780 }] as Quad;
     const flat = flatten(scene(page), page, { width: 400, height: 580 });
@@ -164,6 +182,13 @@ describe('finding a page', () => {
       expect(found?.sure).toBe(true);
       expect(farthest(toPixels(found!.quad, size), tilted) / diagonal(tilted)).toBeLessThan(0.006);
     }
+  });
+
+  it('finds a page that runs out of the photo, and says so', async () => {
+    const page = [{ x: 90, y: 150 }, { x: 430, y: 170 }, { x: 440, y: 700 }, { x: 60, y: 690 }] as Quad;
+    const found = await findPage(scene(page), model);
+    expect(found?.cut).toBe(true);
+    expect(farthest(toPixels(found!.quad, size), trim(page, size)) / diagonal(page)).toBeLessThan(0.03);
   });
 
   it('finds the second page of a stapled set, with the first one turned over across its corner', async () => {

@@ -1,3 +1,4 @@
+import { goOn } from './beyond';
 import type { Raster } from './flatten';
 import { area, distance, farthest, isConvex, toFractions, trim, type Quad, type Size } from './geometry';
 import { movesFor, trust } from './hidden';
@@ -8,9 +9,10 @@ export const LOOKS_AT = 224;
 
 /**
  * What the model looks with: `whole` was trained on pictures that may show anything, `close` on ones cut out
- * around a page, and `second` is for a second opinion on either.
+ * around a page, and `second` is for a second opinion on either. `beyond` was trained on photos with an empty border
+ * around them, and places corners there when a page runs out of the photo.
  */
-export type Eye = 'whole' | 'close' | 'second';
+export type Eye = 'whole' | 'close' | 'second' | 'beyond';
 
 /**
  * A model that finds the corners of a document in a picture of 224 by 224 pixels. Corners are fractions of
@@ -22,6 +24,8 @@ export type Found = {
   quad: Quad;
   /** Whether the looks agreed on where the page is and its sides lie on real edges. If not, it may be right, but someone should check. */
   sure: boolean;
+  /** Set when the page runs out of the photo. */
+  cut?: true;
   /** Set when a covered corner was moved: which one, and the outline before that, which wanders less in front of a camera. */
   moved?: { corner: number; before: Quad };
 };
@@ -86,7 +90,7 @@ function mirrored(pixels: Uint8ClampedArray): Uint8ClampedArray {
 
 /** Looks closely at what lies around an outline, also in the mirror if asked to. The corners keep the outline's order. */
 async function lookCloser(picture: Raster, quad: Quad, model: Model, eye: Eye, mirror = false): Promise<Look> {
-  const box = around(quad, eye === 'close' ? null : picture);
+  const box = around(quad, eye === 'beyond' ? null : picture);
   const pixels = shrink(picture, box);
   const { corners, score } = await model(mirror ? mirrored(pixels) : pixels, eye);
   const seen = corners.map((p) => ({ x: box.x + (mirror ? 1 - p.x : p.x) * box.width, y: box.y + p.y * box.height }));
@@ -136,11 +140,25 @@ function inOrderOf(like: Quad, quad: Quad): Quad {
 /** How far apart two outlines are at their worst corner, as a share of the page's size. */
 const apart = (a: Quad, b: Quad) => farthest(a, b) / Math.sqrt(area(b));
 
+/** Whether a closer look saw the same page. */
+const fits = ({ quad, score }: Look, before: Quad) => score >= 0.5 && plausible(quad) && apart(quad, before) < 0.4;
+
+/** Looks once more around an outline, and in the mirror. Tells how far the two are apart: where a page is hard to tell, the mirror shows another one. */
+async function lookAgain(picture: Raster, quad: Quad, model: Model, eye: Eye, quick: boolean): Promise<{ quad: Quad; spread: number }> {
+  const looks = [await lookCloser(picture, quad, model, eye, true)];
+  if (!quick) looks.push(await lookCloser(picture, quad, model, eye));
+  const good = looks.filter((look) => fits(look, quad)).map((look) => look.quad);
+  if (quick) good.push(quad);
+  if (!good.length) return { quad, spread: Infinity };
+  const middle = quad.map((_, i) => ({ x: mean(good.map((q) => q[i].x)), y: mean(good.map((q) => q[i].y)) })) as Quad;
+  return { quad: middle, spread: good.length > 1 ? Math.max(...good.map((q) => apart(q, middle))) : Infinity };
+}
+
 type Outline = {
   quad: Quad;
   /** How far the first look and the closer one are apart, as a share of the page's size. Infinite when it saw something else. */
   steady: number;
-  /** How far the last looks are apart. Where the page is hard to tell, the mirror shows another one. */
+  /** How far the last looks are apart. */
   spread: number;
   /** How much of the outline lies on real edges. */
   support: number;
@@ -161,23 +179,15 @@ async function outline(picture: Raster, model: Model, far: Eye, near: Eye, quick
   if (!plausible(first.quad)) return null;
 
   // The first look knows where the page is, the closer ones know its corners.
-  const fits = ({ quad, score }: Look, before: Quad) => score >= 0.5 && plausible(quad) && apart(quad, before) < 0.4;
   let { quad } = first;
   const closer = await lookCloser(picture, quad, model, near);
   if (closer.score < 0.5) return null;
   const steady = fits(closer, quad) ? apart(closer.quad, quad) : Infinity;
   if (steady < Infinity) quad = closer.quad;
 
-  // Once more around the better outline, and in the mirror.
-  const looks = [await lookCloser(picture, quad, model, near, true)];
-  if (!quick) looks.push(await lookCloser(picture, quad, model, near));
-  const good = looks.filter((look) => fits(look, quad)).map((look) => look.quad);
-  if (quick) good.push(quad);
-  if (good.length) quad = quad.map((_, i) => ({ x: mean(good.map((q) => q[i].x)), y: mean(good.map((q) => q[i].y)) })) as Quad;
-  const spread = good.length > 1 ? Math.max(...good.map((q) => apart(q, quad))) : Infinity;
-
-  const { quad: exact, support } = refine(picture, quad);
-  return { quad: exact, steady, spread, support };
+  const again = await lookAgain(picture, quad, model, near, quick);
+  const { quad: exact, support } = refine(picture, again.quad);
+  return { quad: exact, steady, spread: again.spread, support };
 }
 
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
@@ -201,6 +211,27 @@ async function uncover(picture: Raster, page: Outline, model: Model, last?: numb
   return best.page;
 }
 
+/** Whether a corner is outside of the picture, or closer to its border than that. The distance is a share of the page's size. */
+const outside = (quad: Quad, { width, height }: Size, by: number) => {
+  const least = by * Math.sqrt(area(quad));
+  return quad.some((p) => Math.max(-p.x, -p.y, p.x - width, p.y - height) > least);
+};
+
+/** The outline of a page that runs out of the photo, with corners outside of it. Null if it doesn't. */
+async function cutOff(picture: Raster, model: Model, quick: boolean): Promise<Quad | null> {
+  const { width, height } = picture;
+  const room = 0.12 * Math.max(width, height);
+  const first = await lookAt(picture, { x: -room, y: -room, width: width + 2 * room, height: height + 2 * room }, model, 'beyond');
+  if (first.score < 0.5 || !plausible(first.quad)) return null;
+  const closer = await lookCloser(picture, first.quad, model, 'beyond');
+  if (closer.score < 0.5) return null;
+  const follow = async (quad: Quad) => refine(picture, (await lookAgain(picture, quad, model, 'beyond', quick)).quad).quad;
+  const seen = await follow(fits(closer, first.quad) ? closer.quad : first.quad);
+  if (!outside(seen, picture, 0.015)) return null;
+  const further = goOn(picture, seen);
+  return quick ? further : goOn(picture, await follow(further));
+}
+
 /*
  * Tried on 943 photos and video frames with known corners, among them 50 without any document, and on 162 photos of
  * stapled sets, pads and piles. The numbers here come from there. Pages on a tidy desk were found in all of 288 frames,
@@ -222,9 +253,12 @@ export async function findPage(picture: Raster, model: Model, quick = false, las
     if (other && (!page || (other.support > page.support && other.spread < page.spread - 0.005))) page = other;
   }
   if (!page) return null;
+  if (outside(page.quad, picture, -0.04)) {
+    const whole = await cutOff(picture, model, quick).catch(() => null);
+    if (whole) return { quad: toFractions(trim(whole, picture), picture), sure: false, cut: true };
+  }
   const { quad, steady, spread, support, corner } = await uncover(picture, page, model, last?.moved?.corner);
-  const inside = (page: Quad) => toFractions(trim(page, picture), picture);
-  const found: Found = { quad: inside(quad), sure: steady < 0.05 && spread < 0.01 && support > 0.5 };
-  if (corner !== undefined) found.moved = { corner, before: inside(page.quad) };
+  const found: Found = { quad: toFractions(quad, picture), sure: steady < 0.05 && spread < 0.01 && support > 0.5 };
+  if (corner !== undefined) found.moved = { corner, before: toFractions(page.quad, picture) };
   return found;
 }

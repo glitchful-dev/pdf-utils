@@ -106,6 +106,7 @@ async function see(frame: ImageBitmap): Promise<Sighting> {
   return {
     quad: found?.quad ?? null,
     before: found?.moved?.before,
+    cut: found?.cut,
     sure: found?.sure,
     print: found ? printOf(small, found.moved?.before ?? found.quad) : undefined,
     light: light / Math.ceil(small.data.length / 404),

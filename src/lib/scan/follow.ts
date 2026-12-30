@@ -7,6 +7,8 @@ export type Sighting = {
   quad: Quad | null;
   /** The outline before a covered corner was moved. Whether a corner counts as covered may change while the page lies still. */
   before?: Quad;
+  /** Whether the page runs out of the picture. */
+  cut?: boolean;
   /** Whether the outline is good enough to take the picture without asking. */
   sure?: boolean;
   /** What is on the page, very roughly: enough to tell it from the next one. */
@@ -47,7 +49,7 @@ export class Follower {
     this.anchor = null;
   }
 
-  see({ quad, before, sure, print, light }: Sighting, now: number): View {
+  see({ quad, before, cut, sure, print, light }: Sighting, now: number): View {
     if (!quad) {
       this.anchor = null;
       this.doubt = null;
@@ -74,7 +76,7 @@ export class Follower {
       return { quad: this.shown, hint: 'next', steady: 0 };
     }
     if (area(quad) < 0.12) return this.wait('closer');
-    if (quad.filter((p) => p.x < 0.004 || p.y < 0.004 || p.x > 0.996 || p.y > 0.996).length >= 2) return this.wait('cut');
+    if (cut || quad.filter((p) => p.x < 0.004 || p.y < 0.004 || p.x > 0.996 || p.y > 0.996).length >= 2) return this.wait('cut');
     // One unsure look among sure ones is the camera finding its focus.
     this.unsure = sure ? 0 : this.unsure + 1;
     if (this.unsure > 1) return this.wait('tap');

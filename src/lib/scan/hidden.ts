@@ -32,7 +32,7 @@ const [LEAST, MOST] = [0.02, 0.25]; // How far a corner moves. Less is not worth
 const FAR = 0.6; // The part of a side that counts as away from the corner.
 
 /** Makes a picture a whole number of times smaller. */
-function smaller({ data, width, height }: Raster, times: number): Raster {
+export function smaller({ data, width, height }: Raster, times: number): Raster {
   if (times <= 1) return { data, width, height };
   const w = Math.floor(width / times);
   const h = Math.floor(height / times);

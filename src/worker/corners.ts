@@ -1,11 +1,12 @@
 import { LOOKS_AT, type Eye, type Model } from '../lib/scan/detect';
 import { toFractions, type Quad } from '../lib/scan/geometry';
 import { fromHalf } from '../lib/scan/weights';
+import beyondUrl from './weights/beyond.bin?url';
 import closeUrl from './weights/close.bin?url';
 import secondUrl from './weights/second.bin?url';
 import wholeUrl from './weights/whole.bin?url';
 
-const urls: Record<Eye, string> = { whole: wholeUrl, close: closeUrl, second: secondUrl };
+const urls: Record<Eye, string> = { whole: wholeUrl, close: closeUrl, second: secondUrl, beyond: beyondUrl };
 const loaded: Partial<Record<Eye, Promise<Float32Array<ArrayBuffer>>>> = {};
 const arrived = new Set<Eye>();
 
@@ -36,11 +37,11 @@ export const model: Model = async (pixels, eye) => {
   return { corners: toFractions(quad, { width: LOOKS_AT, height: LOOKS_AT }), score: score ?? 0 };
 };
 
-/** The same for a running camera, which has better things to do than wait for a second opinion that is still on its way. */
+/** The same for a running camera, which has better things to do than wait for weights that it can do without. */
 export const liveModel: Model = async (pixels, eye) => {
-  if (eye === 'second' && !arrived.has(eye)) {
+  if ((eye === 'second' || eye === 'beyond') && !arrived.has(eye)) {
     void weightsOf(eye); // For later, should the first try have failed.
-    throw new Error('No second opinion yet.');
+    throw new Error('Still on its way.');
   }
   return model(pixels, eye);
 };
@@ -50,4 +51,5 @@ export async function loadModel() {
   const blank = new Uint8ClampedArray(LOOKS_AT * LOOKS_AT * 4);
   await Promise.all([model(blank, 'whole'), model(blank, 'close')]);
   await model(blank, 'second');
+  await model(blank, 'beyond');
 }
