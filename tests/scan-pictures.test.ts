@@ -5,7 +5,7 @@ import { clean, inkOnly } from '../src/lib/scan/clean';
 import { findPage, LOOKS_AT, type Eye, type Model } from '../src/lib/scan/detect';
 import { flatten, type Raster } from '../src/lib/scan/flatten';
 import { Follower, likeness, printOf, type Sighting } from '../src/lib/scan/follow';
-import { apply, area, farthest, flatSize, FULL, inset, isConvex, ordered, pageRatio, snapRatio, squareTo, toFractions, toPixels, turned, type Quad } from '../src/lib/scan/geometry';
+import { apply, area, farthest, flatSize, FULL, inset, isConvex, ordered, pageRatio, snapRatio, squareTo, toFractions, toPixels, trim, turned, type Quad } from '../src/lib/scan/geometry';
 import { movesFor, trust } from '../src/lib/scan/hidden';
 import { refine } from '../src/lib/scan/refine';
 import { fromHalf } from '../src/lib/scan/weights';
@@ -85,6 +85,16 @@ const size = { width: 480, height: 640 };
 const diagonal = (quad: Quad) => Math.hypot(quad[0].x - quad[2].x, quad[0].y - quad[2].y);
 const tilted = seen(210, 297, [0.35, 0.2, 0.08]);
 
+/** What a closer look around one outline shows of another. Both in fractions of the picture. */
+function closeUp(quad: Quad, around: Quad): Quad {
+  const all = toPixels(around, size);
+  const [xs, ys] = [all.map((p) => p.x), all.map((p) => p.y)];
+  const [left, top, wide, high] = [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+  const room = 0.14 * Math.max(wide, high);
+  return toPixels(quad, size).map((p) => ({ x: (p.x - left + room) / (wide + 2 * room), y: (p.y - top + room) / (high + 2 * room) })) as Quad;
+}
+const inMirror = (quad: Quad) => quad.map(({ x, y }) => ({ x: 1 - x, y })).reverse() as Quad;
+
 describe('the shape of a page', () => {
   it('is worked out from any angle, also when only one pair of sides converges', () => {
     for (const tilt of [[0, 0, 0], [0.5, 0, 0], [0, 0.4, 0.1], [0.4, -0.3, 0.2]] as [number, number, number][]) {
@@ -119,6 +129,34 @@ describe('stored weights', () => {
   });
 });
 
+describe('a page that goes on outside of the photo', () => {
+  const h = size.height;
+
+  it('is cut where the photo ends, along its own sides', () => {
+    const level = [{ x: 60, y: 80 }, { x: 420, y: 80 }, { x: 420, y: 800 }, { x: 60, y: 800 }] as Quad;
+    expect(farthest(trim(level, size), [level[0], level[1], { x: 420, y: h }, { x: 60, y: h }])).toBeLessThan(1e-6);
+    expect(trim(tilted, size)).toEqual(tilted.map((p) => ({ x: expect.closeTo(p.x, 6), y: expect.closeTo(p.y, 6) })));
+    // A tilted one keeps everything that can be seen, so one corner stays outside.
+    const steep = seen(210, 297, [0.1, 0.1, 0.12]).map((p) => ({ x: p.x * 1.1 - 20, y: p.y * 1.1 + 130 })) as Quad;
+    const cut = trim(steep, size);
+    const below = [cut[2].y, cut[3].y].sort((a, b) => a - b);
+    expect(below[0]).toBeCloseTo(h, 6);
+    expect(below[1]).toBeGreaterThan(h + 10);
+    expect(below[1]).toBeLessThan(Math.max(steep[2].y, steep[3].y));
+  });
+
+  it('gets blank paper there instead of stripes', () => {
+    const page = [{ x: 40, y: 200 }, { x: 440, y: 200 }, { x: 440, y: 780 }, { x: 40, y: 780 }] as Quad;
+    const flat = flatten(scene(page), page, { width: 400, height: 580 });
+    const row = (y: number) => Array.from({ length: 360 }, (_, x) => flat.data[(y * 400 + x + 20) * 4 + 1]);
+    for (const y of [450, 500, 570]) expect(Math.max(...row(y)) - Math.min(...row(y))).toBeLessThan(110);
+    // As bright as the paper is where the photo ends, which lies in the shade on the right.
+    const [last, beyond] = [row(436), row(500)].map((values) => [Math.max(...values.slice(0, 60)), Math.max(...values.slice(-60))]);
+    expect(Math.abs(last[0] - beyond[0])).toBeLessThan(6);
+    expect(Math.abs(last[1] - beyond[1])).toBeLessThan(6);
+  });
+});
+
 describe('finding a page', () => {
   it('puts the border on the edges of the sheet', async () => {
     for (const table of [[120, 84, 56], [40, 42, 48], [205, 200, 192]]) {
@@ -149,15 +187,11 @@ describe('finding a page', () => {
   });
 
   it('uncovers a corner that all looks cut off, and says so', async () => {
-    // So big that a closer look shows the whole picture again.
-    const page = inset(FULL, 0.1);
-    const cut = [{ x: 0.1, y: 0.09 }, page[1], page[2], page[3]] as Quad;
+    const page = inset(FULL, 0.2);
+    const cut = [{ x: 0.15, y: 0.14 }, page[1], page[2], page[3]] as Quad;
     const eyes: Eye[] = [];
-    const cutting: Model = async (_, eye) => {
-      eyes.push(eye);
-      const inMirror = eyes.length === 3;
-      return { corners: inMirror ? (cut.map(({ x, y }) => ({ x: 1 - x, y })).reverse() as Quad) : eyes.length > 3 ? page : cut, score: 0.9 };
-    };
+    const answers = [cut, closeUp(cut, cut), inMirror(closeUp(cut, cut)), closeUp(page, page)];
+    const cutting: Model = async (_, eye) => ({ corners: answers[Math.min(3, eyes.push(eye) - 1)], score: 0.9 });
     const found = await findPage(scene(toPixels(page, size), { fold: [0.3, 0.3] }), cutting, true);
     expect(eyes.slice(0, 3)).toEqual(['whole', 'close', 'close']);
     expect(farthest(found!.quad, page)).toBeLessThan(0.006);
@@ -184,11 +218,10 @@ describe('finding a page', () => {
   });
 
   it('is not sure of a page when one of the looks saw something else', async () => {
-    // So big that a closer look shows the whole picture again, and the same in the mirror.
-    const page = inset(FULL, 0.1);
+    const page = inset(FULL, 0.2);
     const seeing = (closer: Quad): Model => {
-      let looks = 0;
-      return async () => ({ corners: ++looks === 2 ? closer : page, score: 0.9 });
+      const answers = [page, closeUp(closer, page), inMirror(closeUp(page, page))];
+      return async () => ({ corners: answers.shift() ?? closeUp(page, page), score: 0.9 });
     };
     const picture = scene(toPixels(page, size));
     expect((await findPage(picture, seeing(page), true))?.sure).toBe(true);

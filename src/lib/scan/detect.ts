@@ -1,5 +1,5 @@
 import type { Raster } from './flatten';
-import { area, distance, farthest, isConvex, toFractions, type Quad, type Size } from './geometry';
+import { area, distance, farthest, isConvex, toFractions, trim, type Quad, type Size } from './geometry';
 import { movesFor, trust } from './hidden';
 import { refine } from './refine';
 
@@ -28,16 +28,25 @@ export type Found = {
 
 type Box = { x: number; y: number; width: number; height: number };
 
+/** What the model sees where there is no photo: the colour that means nothing to it. */
+const NOTHING = [124, 116, 104, 255];
+
 /** Shrinks part of a picture to what the model looks at, averaging all pixels that end up in each spot. */
 export function shrink({ data, width, height }: Raster, box: Box): Uint8ClampedArray {
   const out = new Uint8ClampedArray(LOOKS_AT * LOOKS_AT * 4);
   const sx = box.width / LOOKS_AT;
   const sy = box.height / LOOKS_AT;
   for (let y = 0, at = 0; y < LOOKS_AT; y++) {
-    const y0 = Math.min(height - 1, Math.floor(box.y + y * sy));
+    const cy = box.y + (y + 0.5) * sy;
+    const y0 = Math.min(height - 1, Math.max(0, Math.floor(box.y + y * sy)));
     const y1 = Math.min(height, Math.max(y0 + 1, Math.round(box.y + (y + 1) * sy)));
     for (let x = 0; x < LOOKS_AT; x++, at += 4) {
-      const x0 = Math.min(width - 1, Math.floor(box.x + x * sx));
+      const cx = box.x + (x + 0.5) * sx;
+      if (cx < 0 || cy < 0 || cx > width || cy > height) {
+        out.set(NOTHING, at);
+        continue;
+      }
+      const x0 = Math.min(width - 1, Math.max(0, Math.floor(box.x + x * sx)));
       const x1 = Math.min(width, Math.max(x0 + 1, Math.round(box.x + (x + 1) * sx)));
       let r = 0;
       let g = 0;
@@ -77,7 +86,7 @@ function mirrored(pixels: Uint8ClampedArray): Uint8ClampedArray {
 
 /** Looks closely at what lies around an outline, also in the mirror if asked to. The corners keep the outline's order. */
 async function lookCloser(picture: Raster, quad: Quad, model: Model, eye: Eye, mirror = false): Promise<Look> {
-  const box = around(quad, picture);
+  const box = around(quad, eye === 'close' ? null : picture);
   const pixels = shrink(picture, box);
   const { corners, score } = await model(mirror ? mirrored(pixels) : pixels, eye);
   const seen = corners.map((p) => ({ x: box.x + (mirror ? 1 - p.x : p.x) * box.width, y: box.y + p.y * box.height }));
@@ -92,14 +101,16 @@ const middle = ({ width, height }: Size, share: number): Box => ({
   height: height * share,
 });
 
-function around(quad: Quad, { width, height }: Size): Box {
+/** The page with some room on all sides, which may go on outside of the photo unless `within` is given. */
+function around(quad: Quad, within: Size | null): Box {
   const xs = quad.map((p) => p.x);
   const ys = quad.map((p) => p.y);
   const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
   const room = 0.14 * Math.max(right - left, bottom - top);
+  if (!within) return { x: left - room, y: top - room, width: right - left + 2 * room, height: bottom - top + 2 * room };
   const x = Math.max(0, left - room);
   const y = Math.max(0, top - room);
-  return { x, y, width: Math.min(width, right + room) - x, height: Math.min(height, bottom + room) - y };
+  return { x, y, width: Math.min(within.width, right + room) - x, height: Math.min(within.height, bottom + room) - y };
 }
 
 /** Whether a flat sheet can look like this to a camera held anywhere near it. */
@@ -212,7 +223,8 @@ export async function findPage(picture: Raster, model: Model, quick = false, las
   }
   if (!page) return null;
   const { quad, steady, spread, support, corner } = await uncover(picture, page, model, last?.moved?.corner);
-  const found: Found = { quad: toFractions(quad, picture), sure: steady < 0.05 && spread < 0.01 && support > 0.5 };
-  if (corner !== undefined) found.moved = { corner, before: toFractions(page.quad, picture) };
+  const inside = (page: Quad) => toFractions(trim(page, picture), picture);
+  const found: Found = { quad: inside(quad), sure: steady < 0.05 && spread < 0.01 && support > 0.5 };
+  if (corner !== undefined) found.moved = { corner, before: inside(page.quad) };
   return found;
 }

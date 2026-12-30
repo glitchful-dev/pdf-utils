@@ -29,6 +29,7 @@ function findSide(image: Raster, a: Point, b: Point, reach: number): Side | null
   const reds = new Float32Array(steps + 4);
   const greens = new Float32Array(steps + 4);
   const blues = new Float32Array(steps + 4);
+  let visible = 0;
   // In colour, because a dark blue header on a dark brown desk is no edge at all in shades of grey.
   const step = (s: number) => {
     const across = (c: Float32Array) => Math.abs(c[s] + c[s + 1] - c[s - 1] - c[s - 2]);
@@ -39,6 +40,9 @@ function findSide(image: Raster, a: Point, b: Point, reach: number): Side | null
     const at = length * (0.06 + (0.88 * (i + 0.5)) / cuts);
     const x = a.x + along.x * at;
     const y = a.y + along.y * at;
+    // What lies outside of the photo speaks neither for nor against an edge.
+    if (x < 0 || y < 0 || x > image.width || y > image.height) continue;
+    visible++;
     for (let s = 0; s < steps + 4; s++) {
       const off = s - wide - 2;
       const px = x + out.x * off;
@@ -58,7 +62,7 @@ function findSide(image: Raster, a: Point, b: Point, reach: number): Side | null
       found.push({ at, off: s - wide - 2.5 + shift, weight: Math.min(here, 80) });
     }
   }
-  if (found.length < cuts / 3) return null;
+  if (visible < cuts / 4 || found.length < visible / 3) return null;
 
   // Try lines through pairs of candidates and keep the one with the most weight close to it.
   let best = { score: 0, slope: 0, base: 0 };
@@ -118,7 +122,7 @@ function findSide(image: Raster, a: Point, b: Point, reach: number): Side | null
     base = (sy - slope * sx) / n;
   }
   const point = { x: a.x + out.x * base, y: a.y + out.y * base };
-  return { point, along: { x: along.x + out.x * slope, y: along.y + out.y * slope }, support: support / cuts };
+  return { point, along: { x: along.x + out.x * slope, y: along.y + out.y * slope }, support: support / visible };
 }
 
 function meet(p: Side, q: Side): Point | null {

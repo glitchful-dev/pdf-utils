@@ -13,6 +13,14 @@ const KEYS: Record<string, Point> = { ArrowLeft: { x: -1, y: 0 }, ArrowRight: { 
 const turnPoint = ({ x, y }: Point, turns: number): Point => [{ x, y }, { x: 1 - y, y: x }, { x: 1 - x, y: 1 - y }, { x: y, y: 1 - x }][((turns % 4) + 4) % 4];
 const turnQuad = (quad: Quad, turns: number) => turned(quad.map((p) => turnPoint(p, turns)) as Quad, turns);
 
+/** How far the photo and the page reach together, in widths and heights of the photo. */
+const spanOf = (quad: Quad) => ({
+  left: Math.min(0, ...quad.map((p) => p.x)),
+  right: Math.max(1, ...quad.map((p) => p.x)),
+  top: Math.min(0, ...quad.map((p) => p.y)),
+  bottom: Math.max(1, ...quad.map((p) => p.y)),
+});
+
 /** Lets the corners of the page be moved on the photo it came from. */
 export function Corners({ session, page, onDone }: { session: Session; page: Page; onDone: () => void }) {
   const stage = useRef<HTMLDivElement>(null);
@@ -54,15 +62,17 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
     };
   }, [session, id, turns]);
 
+  // What has to fit: the photo, and the page where that goes on outside of it.
+  const [span, setSpan] = useState(() => spanOf(quad));
   useEffect(() => {
     if (!picture) return;
     const place = () => {
       const { clientWidth, clientHeight } = stage.current!;
       const room = 24; // So that corners at the very edge can still be reached.
-      const scale = Math.min((clientWidth - 2 * room) / picture.width, (clientHeight - 2 * room) / picture.height);
+      const scale = Math.min((clientWidth - 2 * room) / (span.right - span.left) / picture.width, (clientHeight - 2 * room) / (span.bottom - span.top) / picture.height);
       const width = picture.width * scale;
       const height = picture.height * scale;
-      setBox({ x: (clientWidth - width) / 2, y: (clientHeight - height) / 2, width, height });
+      setBox({ x: (clientWidth - (span.left + span.right) * width) / 2, y: (clientHeight - (span.top + span.bottom) * height) / 2, width, height });
       const sharp = Math.min(devicePixelRatio, picture.width / width);
       Object.assign(canvas.current!, { width: Math.round(width * sharp), height: Math.round(height * sharp) });
       const context = canvas.current!.getContext('2d')!;
@@ -72,7 +82,7 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
     const observer = new ResizeObserver(place);
     observer.observe(stage.current!);
     return () => observer.disconnect();
-  }, [picture]);
+  }, [picture, span]);
 
   useEffect(() => claimTouches(stage.current!), []);
 
@@ -162,7 +172,11 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
   const search = async () => {
     setSearching('busy');
     const found = await session.findCorners(id).catch(() => null);
-    if (found) setQuad(turnQuad(found, turns));
+    if (found) {
+      const next = turnQuad(found, turns);
+      setQuad(next);
+      setSpan(spanOf(next));
+    }
     setSearching(found ? 'idle' : 'nothing');
   };
   const apply = () => {

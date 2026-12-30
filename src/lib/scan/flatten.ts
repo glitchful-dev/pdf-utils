@@ -3,13 +3,50 @@ import { squareTo, type Quad, type Size } from './geometry';
 /** Pixels as a canvas gives them: red, green, blue, alpha. */
 export type Raster = { width: number; height: number; data: Uint8ClampedArray };
 
-/** Cuts the page out of the picture and lays it flat. `corners` are in pixels of the picture. */
+/**
+ * The colour of the paper along each edge of a picture, for what lies beyond: the brightest of what is near. Whatever
+ * is printed there would otherwise run on as stripes.
+ */
+function paperAlong({ data, width, height }: Raster): Uint8ClampedArray[] {
+  const edge = (length: number, at: (along: number, deep: number) => number) => {
+    const reach = Math.max(8, Math.round(Math.max(width, height) / 60));
+    const spots = Math.ceil(length / reach);
+    // The brightest spot of each stretch, then an even course between them.
+    const best = Array.from({ length: spots }, (_, i) => {
+      let top = [0, 0, 0];
+      for (let along = i * reach; along < Math.min(length, (i + 1) * reach); along += 2) {
+        for (let deep = 1; deep < reach; deep += 3) {
+          const p = at(along, deep) * 4;
+          if (data[p] + data[p + 1] + data[p + 2] > top[0] + top[1] + top[2]) top = [data[p], data[p + 1], data[p + 2]];
+        }
+      }
+      return top;
+    });
+    const out = new Uint8ClampedArray(length * 4);
+    for (let along = 0; along < length; along++) {
+      const place = Math.min(spots - 1, Math.max(0, along / reach - 0.5));
+      const [a, b] = [best[Math.floor(place)], best[Math.ceil(place)]];
+      for (let c = 0; c < 3; c++) out[along * 4 + c] = a[c] + (b[c] - a[c]) * (place % 1);
+    }
+    return out;
+  };
+  const row = (y: number) => y * width;
+  return [
+    edge(height, (y, deep) => row(y) + Math.min(width - 1, deep)),
+    edge(width, (x, deep) => row(Math.min(height - 1, deep)) + x),
+    edge(height, (y, deep) => row(y) + Math.max(0, width - 1 - deep)),
+    edge(width, (x, deep) => row(Math.max(0, height - 1 - deep)) + x),
+  ];
+}
+
+/** Cuts the page out of the picture and lays it flat. `corners` are in pixels of the picture, and may lie outside of it. */
 export function flatten(picture: Raster, corners: Quad, { width, height }: Size): Raster {
   const { data: from, width: w, height: h } = picture;
   const to = new Uint8ClampedArray(width * height * 4);
   const [a, b, c, d, e, f, g, i] = squareTo(corners);
   const maxX = w - 1.001;
   const maxY = h - 1.001;
+  const beyond = corners.some((p) => p.x < -1 || p.y < -1 || p.x > w + 1 || p.y > h + 1) ? paperAlong(picture) : null;
   for (let y = 0, at = 0; y < height; y++) {
     const v = (y + 0.5) / height;
     // Along a row, all three parts of the projection grow by a fixed step.
@@ -22,6 +59,19 @@ export function flatten(picture: Raster, corners: Quad, { width, height }: Size)
     for (let x = 0; x < width; x++, at += 4, sx += dx, sy += dy, sw += dw) {
       let px = sx / sw - 0.5;
       let py = sy / sw - 0.5;
+      if (beyond) {
+        // How far outside it is on each side: left, top, right, bottom.
+        const out = Math.max(-px, -py, px - w, py - h);
+        if (out > 1) {
+          const side = out === -px ? 0 : out === -py ? 1 : out === px - w ? 2 : 3;
+          const along = side % 2 ? Math.min(w - 1, Math.max(0, px | 0)) : Math.min(h - 1, Math.max(0, py | 0));
+          to[at] = beyond[side][along * 4];
+          to[at + 1] = beyond[side][along * 4 + 1];
+          to[at + 2] = beyond[side][along * 4 + 2];
+          to[at + 3] = 255;
+          continue;
+        }
+      }
       px = px < 0 ? 0 : px > maxX ? maxX : px;
       py = py < 0 ? 0 : py > maxY ? maxY : py;
       const x0 = px | 0;

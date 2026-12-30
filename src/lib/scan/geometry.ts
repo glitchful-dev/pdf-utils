@@ -80,6 +80,34 @@ export function apply(m: Matrix, { x, y }: Point): Point {
   return { x: (m[0] * x + m[1] * y + m[2]) / w, y: (m[3] * x + m[4] * y + m[5]) / w };
 }
 
+/** Where a point is inside a quad, the other way round than `apply(squareTo(quad), point)`. */
+export function placeIn([a, b, c, d, e, f, g, h, i]: Matrix, { x, y }: Point): Point {
+  const w = (d * h - e * g) * x + (b * g - a * h) * y + (a * e - b * d);
+  return { x: ((e * i - f * h) * x + (c * h - b * i) * y + (b * f - c * e)) / w, y: ((f * g - d * i) * x + (a * i - c * g) * y + (c * d - a * f)) / w };
+}
+
+/** Cuts off what lies outside of the picture, in the directions of the page, so that all of it that can be seen stays in. */
+export function trim(page: Quad, { width, height }: Size): Quad {
+  // The part of the page inside the picture, one border after the other.
+  const seen = [(p: Point) => p.x, (p: Point) => p.y, (p: Point) => width - p.x, (p: Point) => height - p.y].reduce<Point[]>(
+    (shape, inside) =>
+      shape.flatMap((p, i) => {
+        const q = shape[(i + 1) % shape.length];
+        const [a, b] = [inside(p), inside(q)];
+        const crossing = a >= 0 !== b >= 0 ? [{ x: p.x + ((q.x - p.x) * a) / (a - b), y: p.y + ((q.y - p.y) * a) / (a - b) }] : [];
+        return a >= 0 ? [p, ...crossing] : crossing;
+      }),
+    page,
+  );
+  if (seen.length < 3) return page;
+  const m = squareTo(page);
+  const places = seen.map((p) => placeIn(m, p));
+  const [xs, ys] = [places.map((p) => p.x), places.map((p) => p.y)];
+  const [left, right, top, bottom] = [Math.max(0, Math.min(...xs)), Math.min(1, Math.max(...xs)), Math.max(0, Math.min(...ys)), Math.min(1, Math.max(...ys))];
+  const cut = [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }].map((p) => apply(m, p)) as Quad;
+  return isConvex(cut) ? cut : page;
+}
+
 /** Focal length of a phone's main camera, as a share of the picture's long side. */
 const PHONE_LENS = 0.77;
 
