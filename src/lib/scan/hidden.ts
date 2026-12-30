@@ -74,12 +74,20 @@ function edgesAround({ data, width, height }: Raster, a: Point, b: Point, reach:
       }
     }
     for (let s = 1; s <= columns; s++) {
-      const step = (c: number) => Math.abs(colors[(s + 1) * 3 + c] - colors[(s - 1) * 3 + c]);
-      steps[s] = Math.max(step(0), step(1), step(2)) || 0; // Nothing to see outside the picture.
+      const [p, q] = [(s - 1) * 3, (s + 1) * 3];
+      const step = Math.max(Math.abs(colors[q] - colors[p]), Math.abs(colors[q + 1] - colors[p + 1]), Math.abs(colors[q + 2] - colors[p + 2]));
+      steps[s] = step || 0; // Nothing to see outside the picture.
     }
-    const peak = (s: number) => (steps[s] >= (steps[s - 1] || 0) && steps[s] >= (steps[s + 1] || 0) ? Math.min(1, Math.max(0, (steps[s] - 5) / 20)) : 0);
-    // An edge a pixel to the side counts nearly as much.
-    for (let s = 1; s <= columns; s++) edges[i * columns + s - 1] = Math.max(peak(s), s > 1 ? peak(s - 1) * 0.8 : 0, s < columns ? peak(s + 1) * 0.8 : 0);
+    for (let s = 1; s <= columns; s++) {
+      const step = steps[s];
+      if (step <= 5 || step < steps[s - 1] || step < steps[s + 1]) continue;
+      const clear = Math.min(1, (step - 5) / 20);
+      const at = i * columns + s - 1;
+      edges[at] = Math.max(edges[at], clear);
+      // A pixel to the side counts nearly as much.
+      if (s > 1) edges[at - 1] = Math.max(edges[at - 1], clear * 0.8);
+      if (s < columns) edges[at + 1] = Math.max(edges[at + 1], clear * 0.8);
+    }
   }
   return edges;
 }
@@ -112,7 +120,23 @@ function follow(edges: Float32Array, reach: number, near: number, far: number, b
   return { near, far, seen: seen / seenOf, rest: rest / restOf, run };
 }
 
-const worth = (line: Line) => line.seen + 0.35 * line.rest;
+const NEARER = 0.35; // What the part of a side near the corner counts, which may be covered.
+const worth = (line: Line) => line.seen + NEARER * line.rest;
+
+const FIRST = Array.from({ length: CUTS }, (_, i) => placeOf(i)).filter((place) => place < FAR).length;
+/** The same without the rest, for trying many lines. */
+function worthOf(edges: Float32Array, reach: number, near: number, far: number, backwards: boolean): number {
+  const columns = 2 * reach + 1;
+  let [seen, rest] = [0, 0];
+  for (let i = 0; i < CUTS; i++) {
+    const column = Math.round(near + (far - near) * (0.02 + (0.96 * (i + 0.5)) / CUTS)) + reach;
+    if (column < 0 || column >= columns) continue;
+    const edge = edges[(backwards ? CUTS - 1 - i : i) * columns + column];
+    if (i < FIRST) seen += edge;
+    else rest += edge;
+  }
+  return seen / FIRST + (NEARER * rest) / (CUTS - FIRST);
+}
 
 /** The best line where the side is now, give or take a pixel, and the best few others that end somewhere else. */
 function linesFor(edges: Float32Array, reach: number, tight: number, backwards: boolean) {
@@ -123,12 +147,18 @@ function linesFor(edges: Float32Array, reach: number, tight: number, backwards: 
       if (worth(line) > worth(now)) now = line;
     }
   }
-  const all: Line[] = [];
-  for (let near = -tight; near <= tight; near++) for (let far = -reach; far <= reach; far++) all.push(follow(edges, reach, near, far, backwards));
-  all.sort((a, b) => worth(b) - worth(a));
+  // For every place where the line may end, the best place for it to begin.
+  const ends = Array.from({ length: 2 * reach + 1 }, (_, i) => {
+    const end = { far: i - reach, near: 0, worth: -1 };
+    for (let near = -tight; near <= tight; near++) {
+      const value = worthOf(edges, reach, near, end.far, backwards);
+      if (value > end.worth) [end.near, end.worth] = [near, value];
+    }
+    return end;
+  }).sort((a, b) => b.worth - a.worth);
   const best: Line[] = [];
-  for (const line of all) {
-    if (best.every((other) => Math.abs(other.far - line.far) > 3)) best.push(line);
+  for (const { near, far } of ends) {
+    if (best.every((other) => Math.abs(other.far - far) > 3)) best.push(follow(edges, reach, near, far, backwards));
     if (best.length === 5) break;
   }
   return { now, best };
@@ -185,8 +215,8 @@ export function movesFor(picture: Raster, outline: Quad): Move[] {
   }
   return found
     .sort((a, b) => b.gain - a.gain)
-    .slice(0, 2)
-    .filter(({ way }) => way > LEAST);
+    .filter(({ way }) => way > LEAST)
+    .slice(0, 2);
 }
 
 /** A point moved outwards from the side between two others. */

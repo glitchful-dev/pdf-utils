@@ -86,23 +86,28 @@ async function rasterOf(id: string, photo: Photo): Promise<Raster> {
 }
 
 /** Looks for the page in a smaller copy, where paper and table differ more than grain and print do. */
-async function look(source: CanvasImageSource, width: number, height: number, longest: number, live = false) {
+async function look(source: CanvasImageSource, width: number, height: number, longest: number, live?: { last: Found | null }) {
   const scale = Math.min(1, longest / Math.max(width, height));
   const { canvas, context } = draw(source, Math.round(width * scale), Math.round(height * scale));
   const small = context.getImageData(0, 0, canvas.width, canvas.height);
   release(canvas);
-  return { small, found: await findPage(small, live ? liveModel : model, live) };
+  return { small, found: await findPage(small, live ? liveModel : model, !!live, live?.last) };
 }
 
+/** What the camera saw a moment ago. */
+let lastSeen: Found | null = null;
+
 async function see(frame: ImageBitmap): Promise<Sighting> {
-  const { small, found } = await look(frame, frame.width, frame.height, 640, true);
+  const { small, found } = await look(frame, frame.width, frame.height, 640, { last: lastSeen });
+  lastSeen = found;
   frame.close();
   let light = 0;
   for (let p = 0; p < small.data.length; p += 404) light += small.data[p + 1];
   return {
     quad: found?.quad ?? null,
+    before: found?.moved?.before,
     sure: found?.sure,
-    print: found ? printOf(small, found.quad) : undefined,
+    print: found ? printOf(small, found.moved?.before ?? found.quad) : undefined,
     light: light / Math.ceil(small.data.length / 404),
   };
 }

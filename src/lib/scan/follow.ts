@@ -5,6 +5,8 @@ import { area, farthest, mix, toPixels, type Quad } from './geometry';
 export type Sighting = {
   /** The page's outline, or null when there is none. */
   quad: Quad | null;
+  /** The outline before a covered corner was moved. Whether a corner counts as covered may change while the page lies still. */
+  before?: Quad;
   /** Whether the outline is good enough to take the picture without asking. */
   sure?: boolean;
   /** What is on the page, very roughly: enough to tell it from the next one. */
@@ -32,6 +34,7 @@ export const SAME = 0.55;
 export class Follower {
   private shown: Quad | null = null;
   private seenAt = -Infinity;
+  private bare: Quad | null = null;
   private anchor: Quad | null = null;
   private stillSince = 0;
   private doubt: Quad | null = null;
@@ -44,7 +47,7 @@ export class Follower {
     this.anchor = null;
   }
 
-  see({ quad, sure, print, light }: Sighting, now: number): View {
+  see({ quad, before, sure, print, light }: Sighting, now: number): View {
     if (!quad) {
       this.anchor = null;
       this.doubt = null;
@@ -52,8 +55,9 @@ export class Follower {
       return { quad: this.shown, hint: light < 38 ? 'dark' : 'search', steady: 0 };
     }
 
+    const bare = before ?? quad;
     const moved = this.shown ? farthest(this.shown, quad) : Infinity;
-    if (this.shown && moved > 0.12 && !(this.doubt && farthest(this.doubt, quad) < 0.06)) {
+    if (this.shown && moved > 0.12 && !(this.bare && farthest(this.bare, bare) < 0.06) && !(this.doubt && farthest(this.doubt, quad) < 0.06)) {
       // A sudden jump is a mistake as often as not. Believe it when it is seen twice.
       this.doubt = quad;
       this.anchor = null;
@@ -62,6 +66,7 @@ export class Follower {
     this.doubt = null;
     // Small differences are noise and get smoothed; larger ones are the hand moving, and are followed at once.
     this.shown = this.shown && moved < 0.12 ? mix(this.shown, quad, Math.min(1, 0.3 + moved * 25)) : quad;
+    this.bare = bare;
     this.seenAt = now;
 
     if (print && this.last && likeness(print, this.last) > SAME) {
@@ -74,8 +79,8 @@ export class Follower {
     this.unsure = sure ? 0 : this.unsure + 1;
     if (this.unsure > 1) return this.wait('tap');
 
-    if (!this.anchor || farthest(this.anchor, quad) > STILL) {
-      this.anchor = quad;
+    if (!this.anchor || farthest(this.anchor, bare) > STILL) {
+      this.anchor = bare;
       this.stillSince = now;
     }
     return { quad: this.shown, hint: 'hold', steady: Math.min(1, (now - this.stillSince) / HOLD) };

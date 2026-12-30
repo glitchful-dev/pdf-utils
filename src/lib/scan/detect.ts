@@ -20,8 +20,10 @@ export type Model = (pixels: Uint8ClampedArray, eye: Eye) => Promise<{ corners: 
 
 export type Found = {
   quad: Quad;
-  /** Whether all looks agree and its sides lie on real edges. If not, it may be right, but someone should check. */
+  /** Whether the looks agreed on where the page is and its sides lie on real edges. If not, it may be right, but someone should check. */
   sure: boolean;
+  /** Set when a covered corner was moved: which one, and the outline before that, which wanders less in front of a camera. */
+  moved?: { corner: number; before: Quad };
 };
 
 type Box = { x: number; y: number; width: number; height: number };
@@ -169,15 +171,21 @@ async function outline(picture: Raster, model: Model, far: Eye, near: Eye, quick
 
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
-/** Moves a covered corner to where its two sides lead, if that fits well and a closer look around the new outline agrees. */
-async function uncover(picture: Raster, page: Outline, model: Model): Promise<Outline> {
-  let best = { page, likely: 0.6 };
+/**
+ * Moves a covered corner to where its two sides lead, if what can be seen there speaks for it. That includes another
+ * look around the new outline. `last` is the corner that was moved in the camera frame before this one: it takes less
+ * to stay with it, or the border would jump back and forth where the evidence is only just enough.
+ */
+async function uncover(picture: Raster, page: Outline, model: Model, last?: number): Promise<Outline & { corner?: number }> {
+  if (page.support > 0.9) return page; // All of it can be seen.
+  let best: { page: Outline & { corner?: number }; lead: number } = { page, lead: 0 };
   for (const move of movesFor(picture, page.quad)) {
+    const { corner } = move;
     const { quad, support } = refine(picture, move.quad);
     const again = await lookCloser(picture, quad, model, 'close');
-    const [before, now, seen] = [page.quad, quad, again.quad].map((q) => q[move.corner]);
-    const likely = trust(move, support, distance(seen, now) / (distance(now, before) || 1));
-    if (likely > best.likely) best = { page: { ...page, quad, support }, likely };
+    const off = distance(again.quad[corner], quad[corner]) / (distance(quad[corner], page.quad[corner]) || 1);
+    const lead = trust(move, support, off) - (corner === last ? 0.3 : 0.6);
+    if (lead > best.lead) best = { page: { ...page, quad, support, corner }, lead };
   }
   return best.page;
 }
@@ -186,12 +194,15 @@ async function uncover(picture: Raster, page: Outline, model: Model): Promise<Ou
  * Tried on 943 photos and video frames with known corners, among them 50 without any document, and on 162 photos of
  * stapled sets, pads and piles. The numbers here come from there. Pages on a tidy desk were found in all of 288 frames,
  * with the worst corner typically off by 0.5% of the page. Of 87 photos of a page with an earlier one folded over its
- * corner, 78% are off by less than 4%, where the second opinion alone gets 20%. Papers lying all over each other are
+ * corner, 79% are off by less than 4%, where the second opinion alone gets 20%. Papers lying all over each other are
  * still hard.
  */
 
-/** Finds the outline of a page. `quick` is for a running camera, where the next picture comes soon anyway. */
-export async function findPage(picture: Raster, model: Model, quick = false): Promise<Found | null> {
+/**
+ * Finds the outline of a page. `quick` is for a running camera, where the next picture comes soon anyway, and `last`
+ * for what was found in the one before.
+ */
+export async function findPage(picture: Raster, model: Model, quick = false, last?: Found | null): Promise<Found | null> {
   let page = await outline(picture, model, 'whole', 'close', quick);
   // The first two sets of weights know pages under folded ones, the third is better at some of everything else. A
   // camera asks it less often, to keep up.
@@ -200,6 +211,8 @@ export async function findPage(picture: Raster, model: Model, quick = false): Pr
     if (other && (!page || (other.support > page.support && other.spread < page.spread - 0.005))) page = other;
   }
   if (!page) return null;
-  const { quad, steady, spread, support } = await uncover(picture, page, model);
-  return { quad: toFractions(quad, picture), sure: steady < 0.05 && spread < 0.01 && support > 0.5 };
+  const { quad, steady, spread, support, corner } = await uncover(picture, page, model, last?.moved?.corner);
+  const found: Found = { quad: toFractions(quad, picture), sure: steady < 0.05 && spread < 0.01 && support > 0.5 };
+  if (corner !== undefined) found.moved = { corner, before: toFractions(page.quad, picture) };
+  return found;
 }

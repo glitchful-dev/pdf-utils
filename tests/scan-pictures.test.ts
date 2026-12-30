@@ -148,6 +148,23 @@ describe('finding a page', () => {
     expect(trust(move, support, 0.5)).toBeGreaterThan(0.6);
   });
 
+  it('uncovers a corner that all looks cut off, and says so', async () => {
+    // So big that a closer look shows the whole picture again.
+    const page = inset(FULL, 0.1);
+    const cut = [{ x: 0.1, y: 0.09 }, page[1], page[2], page[3]] as Quad;
+    const eyes: Eye[] = [];
+    const cutting: Model = async (_, eye) => {
+      eyes.push(eye);
+      const inMirror = eyes.length === 3;
+      return { corners: inMirror ? (cut.map(({ x, y }) => ({ x: 1 - x, y })).reverse() as Quad) : eyes.length > 3 ? page : cut, score: 0.9 };
+    };
+    const found = await findPage(scene(toPixels(page, size), { fold: [0.3, 0.3] }), cutting, true);
+    expect(eyes.slice(0, 3)).toEqual(['whole', 'close', 'close']);
+    expect(farthest(found!.quad, page)).toBeLessThan(0.006);
+    expect(found!.moved?.corner).toBe(0);
+    expect(farthest(found!.moved!.before, cut)).toBeLessThan(0.01);
+  });
+
   it('leaves the corners of an uncovered page alone', () => {
     for (const table of [[120, 84, 56], [40, 42, 48], [205, 200, 192]]) expect(movesFor(scene(tilted, { table }), tilted)).toEqual([]);
     expect(movesFor(scene(null), [{ x: 5, y: 5 }, { x: 30, y: 5 }, { x: 30, y: 30 }, { x: 5, y: 30 }])).toEqual([]);
@@ -265,6 +282,16 @@ describe('following a page', () => {
     let view = follower.see({ quad, sure: true, print, light: 120 }, 0);
     for (let i = 1; i < 30; i++) view = follower.see({ quad: shifted(i % 2 ? 0.03 : 0), sure: true, print, light: 120 }, i * 80);
     expect(view.steady).toBeLessThan(0.3);
+  });
+
+  it('doesn’t take a corner that is uncovered in some frames only for a moving hand', () => {
+    for (const by of [0.05, 0.2]) {
+      const follower = new Follower();
+      const uncovered = [{ x: quad[0].x - by, y: quad[0].y - by }, ...quad.slice(1)] as Quad;
+      let view = follower.see({ quad, sure: true, print, light: 120 }, 0);
+      for (let t = 80; t <= 800; t += 80) view = follower.see({ quad: t % 240 ? uncovered : quad, before: quad, sure: true, print, light: 120 }, t);
+      expect(view.steady).toBe(1);
+    }
   });
 
   it('leaves doubtful pages to the person', () => {

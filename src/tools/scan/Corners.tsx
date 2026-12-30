@@ -108,7 +108,9 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
   const move = (from: Quad, which: number, dx: number, dy: number) => {
     const next = from.map((p) => ({ ...p })) as Quad;
     const shift = (i: number, x: number, y: number) => {
-      next[i] = { x: Math.min(1, Math.max(0, from[i].x + x)), y: Math.min(1, Math.max(0, from[i].y + y)) };
+      // Within the photo, unless the page itself goes on outside of it.
+      const within = (value: number, by: number) => Math.min(Math.max(1, value), Math.max(Math.min(0, value), value + by));
+      next[i] = { x: within(from[i].x, x), y: within(from[i].y, y) };
     };
     if (which < 4) shift(which, dx, dy);
     else {
