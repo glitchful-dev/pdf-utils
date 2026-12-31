@@ -261,6 +261,10 @@ async function cutOff(picture: Raster, page: Outline, model: Model, quick: boole
  * with the worst corner typically off by 0.5% of the page. Of 87 photos of a page with an earlier one folded over its
  * corner, 79% are off by less than 4%, where the second opinion alone gets 20%. Papers lying all over each other are
  * still hard.
+ *
+ * Of 246 photos with the page partly outside, cropped from others and not looked at before the end, 39% came out less than
+ * 2 degrees askew, with less than 3% of the page missing and 4% of table on it. Without following pages out of the photo
+ * it was 16%. Of whole pages with less than half a percent of the photo beside them, one in fifteen is called cut off.
  */
 
 /**
