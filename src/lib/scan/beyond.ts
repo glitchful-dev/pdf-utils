@@ -82,7 +82,7 @@ function followSide({ data, width, height }: Raster, { a, b }: Line, size: numbe
     return seen < CUTS / 5 ? -1 : sum / seen - (0.125 * (Math.abs(atA) + Math.abs(atB))) / reach;
   };
   const tight = Math.max(1, Math.round(size * TIGHT));
-  const [rangeA, rangeB] = [loose.a ? reach >> 1 : tight, loose.b ? reach : tight];
+  const [rangeA, rangeB] = [loose.a ? reach : tight, loose.b ? reach : tight];
   let best = { atA: 0, atB: 0, worth: 0 };
   for (const atA of [-1, 0, 1]) for (const atB of [-1, 0, 1]) best.worth = Math.max(best.worth, worth(atA, atB) + 0.06); // Moving has to pay.
   for (let atA = -rangeA; atA <= rangeA; atA++) {

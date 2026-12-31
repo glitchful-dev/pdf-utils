@@ -46,6 +46,14 @@ export const liveModel: Model = async (pixels, eye) => {
   return model(pixels, eye);
 };
 
+/** The same for a photo, which is worth a short wait for them. They keep coming for the next one. */
+export const photoModel: Model = async (pixels, eye) => {
+  if ((eye === 'second' || eye === 'beyond') && !arrived.has(eye)) {
+    await Promise.race([weightsOf(eye), new Promise((_, reject) => setTimeout(() => reject(new Error('Still on its way.')), 3000))]);
+  }
+  return model(pixels, eye);
+};
+
 /** Loads all of it, so that looking for pages goes on when the connection doesn't. What every look needs comes first. */
 export async function loadModel() {
   const blank = new Uint8ClampedArray(LOOKS_AT * LOOKS_AT * 4);

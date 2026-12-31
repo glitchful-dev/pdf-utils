@@ -1,5 +1,5 @@
 import { zlibSync } from 'fflate';
-import { bendOf, type Bend } from '../lib/scan/bend';
+import { bendOf, turnedBend, type Bend } from '../lib/scan/bend';
 import { clean, inkOnly } from '../lib/scan/clean';
 import { findPage, type Found } from '../lib/scan/detect';
 import { flatten, type Raster } from '../lib/scan/flatten';
@@ -8,7 +8,7 @@ import { flatSize, inset, toPixels, turned, type Quad } from '../lib/scan/geomet
 import type { ScanPage, ScanPdfOptions } from '../lib/scan/pdf';
 import type { Finish, Finished, Photo, Sheet } from '../lib/scan/sheet';
 import type { PageText } from '../lib/scan/text';
-import { liveModel, loadModel, model } from './corners';
+import { liveModel, loadModel, photoModel } from './corners';
 
 export type ScanJob =
   | { op: 'warm'; toBuild: boolean }
@@ -41,8 +41,6 @@ const LEGIBLE = 2000;
 
 /** Pixels of the last photo, which is usually the next one asked for too. Two of them would be a lot for a phone. */
 let last: { id: string; raster: Raster } | null = null;
-/** How the last page bends, which is asked for again whenever only its look changes. */
-let lastBend: { of: Raster; at: string; bend: Bend | null } | null = null;
 
 function draw(source: CanvasImageSource, width: number, height: number) {
   const canvas = new OffscreenCanvas(width, height);
@@ -78,7 +76,7 @@ async function shrunk(from: OffscreenCanvas, longest: number, quality: number): 
 
 async function rasterOf(id: string, photo: Photo): Promise<Raster> {
   if (last?.id === id) return last.raster;
-  last = lastBend = null;
+  last = null;
   const bitmap = await createImageBitmap(new Blob([photo.bytes], { type: photo.type }));
   const { canvas, context } = draw(bitmap, photo.width, photo.height);
   bitmap.close();
@@ -94,7 +92,7 @@ async function look(source: CanvasImageSource, width: number, height: number, lo
   const { canvas, context } = draw(source, Math.round(width * scale), Math.round(height * scale));
   const small = context.getImageData(0, 0, canvas.width, canvas.height);
   release(canvas);
-  return { small, found: await findPage(small, live ? liveModel : model, !!live, live?.last) };
+  return { small, found: await findPage(small, live ? liveModel : photoModel, !!live, live?.last) };
 }
 
 /** What the camera saw a moment ago. */
@@ -122,7 +120,7 @@ const sightIn = async (picture: OffscreenCanvas | ImageBitmap) => {
     return await look(picture, picture.width, picture.height, 1280);
   } catch (error) {
     console.warn('Looking for the page:', error);
-    return { found: null };
+    return { small: null, found: null };
   }
 };
 
@@ -130,7 +128,7 @@ const sightIn = async (picture: OffscreenCanvas | ImageBitmap) => {
 const cornersOf = (found: Found | null) => found && inset(found.quad, 0.003);
 
 async function take(id: string, source: ImageBitmap | Blob, spare?: ImageBitmap) {
-  last = lastBend = null; // Two photos at once would be a lot for a phone.
+  last = null; // Two photos at once would be a lot for a phone.
   let bitmap: ImageBitmap;
   try {
     bitmap = source instanceof ImageBitmap ? source : await createImageBitmap(source);
@@ -147,8 +145,9 @@ async function take(id: string, source: ImageBitmap | Blob, spare?: ImageBitmap)
   if (spare) {
     // Some phones take the photo a moment after what was on screen. If the page had gone by then, the screen had it.
     const screen = await sightIn(spare);
-    const gone = screen.found && (!seen.found || likeness(printOf(screen.small, screen.found.quad), printOf(seen.small, seen.found.quad)) < SAME);
-    if (gone) {
+    // Where it runs out of the picture, its outline may differ from one to the other, so the same place counts too.
+    const same = (quad: Quad) => likeness(printOf(screen.small!, screen.found!.quad), printOf(seen.small!, quad)) >= SAME;
+    if (screen.found && !(seen.found && (same(seen.found.quad) || same(screen.found.quad)))) {
       release(canvas);
       return take(id, spare);
     }
@@ -168,24 +167,21 @@ async function find(id: string, photo: Photo): Promise<Quad | null> {
   return cornersOf(found);
 }
 
-function bendIn(picture: Raster, corners: Quad): Bend | null {
-  const at = JSON.stringify(corners);
-  if (lastBend?.of === picture && lastBend.at === at) return lastBend.bend;
-  let bend: Bend | null = null;
+function bendIn(picture: Raster, corners: Quad, set?: boolean): Bend | null {
   try {
-    bend = bendOf(picture, corners);
+    return bendOf(picture, corners, set);
   } catch (error) {
     console.warn('Looking for a bend:', error); // The page is still worth having as it is.
+    return null;
   }
-  lastBend = { of: picture, at, bend };
-  return bend;
 }
 
-async function finish(id: string, photo: Photo, { quad, turns, look: as }: Finish, legible: boolean): Promise<Finished> {
+async function finish(id: string, photo: Photo, { quad, turns, look: as, set, bend: known }: Finish, legible: boolean): Promise<Finished> {
   const picture = await rasterOf(id, photo);
+  const bend = known === undefined ? bendIn(picture, toPixels(quad, photo), set) : known;
   const corners = toPixels(turned(quad, turns), photo);
-  const bend = bendIn(picture, corners);
-  const page = flatten(picture, corners, flatSize(corners, photo, SHEET[as], bend?.wider), bend);
+  const out = bend && turnedBend(bend, turns);
+  const page = flatten(picture, corners, flatSize(corners, photo, SHEET[as], out?.wider), out);
   const { width, height } = page;
 
   let text: ArrayBuffer | undefined;
@@ -223,7 +219,7 @@ async function finish(id: string, photo: Photo, { quad, turns, look: as }: Finis
   }
   const thumb = await shrunk(canvas, THUMB, 0.8);
   release(canvas);
-  return { sheet, thumb, legible: text };
+  return { sheet, thumb, legible: text, bend };
 }
 
 /** pdf-lib is big, and only needed here. */

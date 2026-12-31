@@ -13,13 +13,18 @@ const KEYS: Record<string, Point> = { ArrowLeft: { x: -1, y: 0 }, ArrowRight: { 
 const turnPoint = ({ x, y }: Point, turns: number): Point => [{ x, y }, { x: 1 - y, y: x }, { x: 1 - x, y: 1 - y }, { x: y, y: 1 - x }][((turns % 4) + 4) % 4];
 const turnQuad = (quad: Quad, turns: number) => turned(quad.map((p) => turnPoint(p, turns)) as Quad, turns);
 
-/** How far the photo and the page reach together, in widths and heights of the photo. */
-const spanOf = (quad: Quad) => ({
-  left: Math.min(0, ...quad.map((p) => p.x)),
-  right: Math.max(1, ...quad.map((p) => p.x)),
-  top: Math.min(0, ...quad.map((p) => p.y)),
-  bottom: Math.max(1, ...quad.map((p) => p.y)),
-});
+/**
+ * How far the photo and the page reach together, in widths and heights of the photo. Where the page goes on outside of
+ * it, there is a little more room to move a corner farther out.
+ */
+const spanOf = (quad: Quad) => {
+  const reach = (values: number[]) => {
+    const [least, most] = [Math.min(...values), Math.max(...values)];
+    return [least < 0 ? least - 0.08 : 0, most > 1 ? most + 0.08 : 1];
+  };
+  const [[left, right], [top, bottom]] = [reach(quad.map((p) => p.x)), reach(quad.map((p) => p.y))];
+  return { left, right, top, bottom };
+};
 
 /** Lets the corners of the page be moved on the photo it came from. */
 export function Corners({ session, page, onDone }: { session: Session; page: Page; onDone: () => void }) {
@@ -33,6 +38,7 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
   const [quad, setQuad] = useState<Quad>(() => turnQuad(page.quad, page.turns));
   const [held, setHeld] = useState<number | null>(null);
   const [searching, setSearching] = useState<'idle' | 'busy' | 'nothing'>('idle');
+  const found = useRef<Quad>();
   const grab = useRef<{ which: number; from: Point; quad: Quad } | null>(null);
 
   const { id } = page;
@@ -118,9 +124,9 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
   const move = (from: Quad, which: number, dx: number, dy: number) => {
     const next = from.map((p) => ({ ...p })) as Quad;
     const shift = (i: number, x: number, y: number) => {
-      // Within the photo, unless the page itself goes on outside of it.
-      const within = (value: number, by: number) => Math.min(Math.max(1, value), Math.max(Math.min(0, value), value + by));
-      next[i] = { x: within(from[i].x, x), y: within(from[i].y, y) };
+      // Within the photo, and outside of it as far as there is room for it here.
+      const within = (value: number, least: number, most: number) => Math.min(most, Math.max(least, value));
+      next[i] = { x: within(from[i].x + x, span.left, span.right), y: within(from[i].y + y, span.top, span.bottom) };
     };
     if (which < 4) shift(which, dx, dy);
     else {
@@ -171,16 +177,17 @@ export function Corners({ session, page, onDone }: { session: Session; page: Pag
 
   const search = async () => {
     setSearching('busy');
-    const found = await session.findCorners(id).catch(() => null);
-    if (found) {
-      const next = turnQuad(found, turns);
+    const quad = await session.findCorners(id).catch(() => null);
+    if (quad) {
+      found.current = quad;
+      const next = turnQuad(quad, turns);
       setQuad(next);
       setSpan(spanOf(next));
     }
-    setSearching(found ? 'idle' : 'nothing');
+    setSearching(quad ? 'idle' : 'nothing');
   };
   const apply = () => {
-    session.setCorners(id, turnQuad(quad, -turns));
+    session.setCorners(id, turnQuad(quad, -turns), found.current);
     onDone();
   };
 

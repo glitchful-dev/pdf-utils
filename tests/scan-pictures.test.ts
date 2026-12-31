@@ -223,6 +223,31 @@ describe('finding a page', () => {
     expect(asked).not.toContain('beyond');
   });
 
+  it('takes a page for a whole one when its sides lead back into the photo', async () => {
+    const page = [{ x: 90, y: 150 }, { x: 430, y: 160 }, { x: 440, y: 637 }, { x: 60, y: 634 }] as Quad;
+    const guess = page.map((p, i) => ({ x: p.x, y: p.y + (i > 1 ? 22 : 0) })) as Quad;
+    const picture = scene(page);
+    // Lines of the table hide the lower edge from all but the closest look.
+    const off: Model = async (pixels, eye) => {
+      if (eye !== 'beyond') return model(pixels, eye);
+      const room = 0.12 * 640;
+      return { corners: guess.map((p) => ({ x: (p.x + room) / (480 + 2 * room), y: (p.y + room) / (640 + 2 * room) })) as Quad, score: 0.9 };
+    };
+    const found = await findPage(picture, off, true);
+    expect(farthest(toPixels(found!.quad, size), page) / diagonal(page)).toBeLessThan(0.01);
+    expect(found!.cut).toBeUndefined();
+  });
+
+  it('follows a side out of the photo the same way from either end', () => {
+    const wide = { width: 640, height: 480 };
+    const page = [{ x: 166, y: 155 }, { x: 366, y: 200 }, { x: 296, y: 505 }, { x: 84, y: 448 }] as Quad;
+    const guess = [page[0], page[1], { x: 288, y: 542 }, page[3]] as Quad;
+    const mirrored = (quad: Quad) => ordered(quad.map((p) => ({ x: 640 - p.x, y: p.y })));
+    for (const [real, rough] of [[page, guess], [mirrored(page), mirrored(guess)]]) {
+      expect(farthest(goOn(scene(real, wide), rough), real)).toBeLessThan(6);
+    }
+  });
+
   it('doesn’t follow another sheet out of the photo', async () => {
     const page = [{ x: 90, y: 150 }, { x: 430, y: 170 }, { x: 440, y: 700 }, { x: 60, y: 690 }] as Quad;
     const elsewhere = [{ x: 0.12, y: 0.55 }, { x: 0.7, y: 0.55 }, { x: 0.7, y: 0.98 }, { x: 0.12, y: 0.98 }] as Quad;

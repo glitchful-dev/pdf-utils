@@ -111,6 +111,9 @@ export function PageEditor({ session, pages, id, from, cornering, onOpen, onCorn
               <MenuItem disabled={at === pages.length - 1} onSelect={() => session.move(id, pages.length - 1)}>
                 Move to the end
               </MenuItem>
+              {(page.curved || page.bend?.is) && (
+                <MenuItem onSelect={() => session.setCurved(id, !page.curved)}>{page.curved ? 'Straighten the paper' : 'Undo straightening'}</MenuItem>
+              )}
             </Menu>
           </>
         )}

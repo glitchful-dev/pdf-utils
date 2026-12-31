@@ -223,8 +223,9 @@ const outside = (quad: Quad, { width, height }: Size, by: number) => {
  * Null if it doesn't.
  */
 async function cutOff(picture: Raster, page: Outline, model: Model, quick: boolean): Promise<Quad | null> {
-  // A page with an edge to be seen on all sides lies in the photo, also when it nearly fills it.
-  if (!outside(page.quad, picture, -0.1) || Math.min(...page.sides) > 0.75) return null;
+  // A page with an edge to be seen on all sides lies in the photo, also when it nearly fills it. A camera is quicker to
+  // say so, as it wouldn't take the page otherwise.
+  if (!outside(page.quad, picture, -0.1) || Math.min(...page.sides) > (quick ? 0.6 : 0.75)) return null;
   const { width, height } = picture;
   const room = 0.12 * Math.max(width, height);
   const first = await lookAt(picture, { x: -room, y: -room, width: width + 2 * room, height: height + 2 * room }, model, 'beyond');
@@ -237,6 +238,7 @@ async function cutOff(picture: Raster, page: Outline, model: Model, quick: boole
   if (!outside(seen, picture, 0.02)) return null;
   let whole = goOn(picture, seen, quick);
   if (!quick) whole = goOn(picture, await follow(whole));
+  if (!outside(whole, picture, 0.02)) return null; // Its sides led back into the photo.
 
   // It has to be the same page, and can't leave the photo across a side that has a clear edge in it.
   const { ofPage, ofBoth } = overlap(page.quad, whole, picture);

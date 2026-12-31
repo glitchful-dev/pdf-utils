@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { bendOf, follow, type Bend } from '../src/lib/scan/bend';
+import { bendOf, follow, turnedBend, type Bend } from '../src/lib/scan/bend';
 import { flatten, type Raster } from '../src/lib/scan/flatten';
-import { apply, flatSize, FULL, inset, placeIn, squareTo, toPixels, turned, type Point, type Quad } from '../src/lib/scan/geometry';
+import { apply, flatSize, FULL, inset, placeIn, squareTo, toPixels, trim, turned, type Point, type Quad } from '../src/lib/scan/geometry';
 import { settle, valueAt } from '../src/lib/scan/net';
 import { layOut, traceSide } from '../src/lib/scan/traces';
+import { writingOf } from '../src/lib/scan/writing';
 
 const size = { width: 900, height: 1200 };
 /** A sheet of A4, seen from straight above and at an angle. */
@@ -121,6 +122,32 @@ describe('a page that bends', () => {
     for (const y of [0, 0.5, 1]) expect(valueAt(onSide.right, onSide.columns, onSide.rows, 1 - y, 0.5)).toBeCloseTo(-down(y), 2);
   });
 
+  it('is turned along with the page', () => {
+    const picture = photo(level, rolled);
+    const bend = bendOf(picture, level)!;
+    const sheet = { width: 300, height: 420 };
+    const upright = flatten(picture, level, sheet, bend);
+    for (const turns of [1, 2, 3]) {
+      const [width, height] = turns % 2 ? [sheet.height, sheet.width] : [sheet.width, sheet.height];
+      const page = flatten(picture, turned(level, turns), { width, height }, turnedBend(bend, turns));
+      let most = 0;
+      for (let y = 5; y < sheet.height; y += 20) {
+        for (let x = 5; x < sheet.width; x += 20) {
+          const [u, v] = [[x, y], [sheet.height - 1 - y, x], [sheet.width - 1 - x, sheet.height - 1 - y], [y, sheet.width - 1 - x]][turns];
+          most = Math.max(most, Math.abs(page.data[(v * width + u) * 4 + 1] - upright.data[(y * sheet.width + x) * 4 + 1]));
+        }
+      }
+      expect(most).toBeLessThan(12);
+    }
+    expect(turnedBend(bend, 1).wider).toBeCloseTo(1 / bend.wider);
+  });
+
+  it('is laid flat within the corners that someone set', () => {
+    const bend = bendOf(photo(level, arched), level, true);
+    expect(miss(bend!, arched)).toBeLessThan(12);
+    for (const net of [bend!.right, bend!.down]) for (const p of [0, 16, 374, 390]) expect(Math.abs(net[p])).toBeLessThan(0.004);
+  });
+
   it('is followed smoothly from point to point, and past its edges', () => {
     const net = { columns: 3, rows: 3, wider: 1, right: new Float32Array(9).fill(0.1), down: Float32Array.from([0, 0, 0, 1, 1, 1, 2, 2, 2]) };
     const row = follow(net, { width: 10, height: 20 }, 5);
@@ -142,16 +169,63 @@ describe('a page that is flat', () => {
     expect(bendOf(photo(tilted, flat, undefined, slanted), tilted)).toBeNull();
   });
 
-  it('takes no notice of a sheet that sticks out from under it', () => {
-    const picture = photo(level, flat);
-    // As white as this one, so that nothing shows where one ends and the other begins.
-    for (let y = 330; y < 850; y++) {
-      const edge = (y * size.width + 150) * 4;
-      for (let x = 4; x < 66 * 4; x += 4) picture.data.copyWithin(edge - x, edge + x, edge + x + 4);
+  it('only gets its corners put right by its edges, whichever way its lines run', () => {
+    const corners = tilted.map((p, i) => ({ x: p.x + [8, 3, -6, 4][i], y: p.y + [2, 8, -7, -5][i] })) as Quad;
+    const [m, truth] = [squareTo(corners), squareTo(tilted)];
+    for (const ink of [written, ({ x, y }: Point) => written({ x, y: y + 0.08 * x }), ({ x, y }: Point) => written({ x, y: y - 0.12 * x * (1 - x) })]) {
+      const picture = photo(tilted, flat, undefined, ink);
+      const bend = bendOf(picture, corners)!;
+      for (const x of [0, 0.3, 1]) {
+        for (const y of [0, 0.6, 1]) {
+          const by = (net: Float32Array) => valueAt(net, bend.columns, bend.rows, x, y);
+          const p = placeIn(truth, apply(m, { x: x + by(bend.right), y: y + by(bend.down) }));
+          expect(Math.hypot(p.x - x, p.y - y)).toBeLessThan(0.007);
+        }
+      }
+      expect(bendOf(picture, corners, true)).toBeNull();
     }
-    const { off } = traceSide(layOut(picture, level, { width: 566, height: 800 }, 144, null), 3, 0.0015);
-    expect(Math.max(...off.map(Math.abs))).toBeLessThan(4);
-    expect(bendOf(picture, level)).toBeNull();
+  });
+
+  it('keeps the white margin around a picture', () => {
+    const [paper, desk] = [[238, 236, 230], [190, 188, 182]];
+    for (const margin of [0.035, 0.045]) {
+      const picture = photo(level, flat, desk, ({ x, y }) => x > 0.05 && x < 0.95 && y > margin && y < 1 - margin);
+      // The panel is blue instead of black.
+      for (let p = 0; p < picture.data.length; p += 4) if (picture.data[p] < 70) picture.data.set([picture.data[p] * 1.2, picture.data[p] * 2.4, picture.data[p] * 3.6], p);
+      expect(paper[0]).toBeGreaterThan(desk[0]);
+      expect(bendOf(picture, level)).toBeNull();
+    }
+  });
+
+  it('isn’t bent to level the lines of a picture', () => {
+    // Branches, all of them leaning one way on one half and more so on the other.
+    const branches = ({ x, y }: Point) => (y * 30 + x * (4 + 9 * y) + Math.sin(x * 9 + y * 5) * 1.5) % 1 < 0.35 && (x * 17 + y * 3) % 1 < 0.8;
+    expect(bendOf(photo(level, flat, [120, 84, 56], branches), level)).toBeNull();
+  });
+
+  it('has no writing where the photo ends', () => {
+    const corners = [{ x: 180, y: 500 }, { x: 760, y: 530 }, { x: 720, y: 1350 }, { x: 140, y: 1320 }] as Quad;
+    const picture = photo(corners, flat, undefined, () => false);
+    for (let p = 0; p < picture.data.length; p++) if (p % 4 < 3) picture.data[p] *= 0.6;
+    const cut = trim(corners, size);
+    const { lines, posts } = writingOf(picture, cut)!;
+    expect([lines.length, posts.length]).toEqual([0, 0]);
+    expect(bendOf(picture, cut)).toBeNull();
+  });
+
+  it('takes no notice of a sheet that sticks out from under it', () => {
+    for (const [from, to, far] of [[330, 850, 66], [100, 1100, 40], [230, 1100, 40]]) {
+      const picture = photo(level, flat);
+      // As white as this one, so that nothing but a faint shadow shows where one ends and the other begins.
+      for (let y = from; y < to; y++) {
+        const edge = (y * size.width + 150) * 4;
+        for (let x = 4; x < far * 4; x += 4) picture.data.copyWithin(edge - x, edge + x, edge + x + 4);
+        for (let x = -12; x < 0; x++) picture.data[edge + x] *= 0.98;
+      }
+      const { off } = traceSide(layOut(picture, level, { width: 566, height: 800 }, 144, null), 3, 0.0015);
+      expect(Math.max(...off.map(Math.abs))).toBeLessThan(4);
+      expect(bendOf(picture, level)).toBeNull();
+    }
   });
 
   it('keeps its lines straight when its corners were set badly', () => {
@@ -173,6 +247,13 @@ describe('a page that is flat', () => {
   it('isn’t pulled to the edges of the paper when only a part of it was asked for', () => {
     const picture = photo(level, flat);
     for (const share of [0.08, 0.2]) expect(bendOf(picture, inset(level, share))).toBeNull();
+    // With ruled lines and a dark bar, which look like edges.
+    const form = photo(level, flat, undefined, (p) => written(p) || (p.y > 0.05 && p.y < 0.09) || (p.y * 12) % 1 < 0.02);
+    for (const share of [0.02, 0.05, 0.08]) expect(bendOf(form, inset(level, share), true)).toBeNull();
+    for (const top of [0.07, 0.15]) {
+      const [a, b, c, d] = level;
+      expect(bendOf(form, [{ ...a, y: a.y + top * 849 }, { ...b, y: b.y + top * 849 }, c, d], true)).toBeNull();
+    }
   });
 
   it('may be the whole photo, or too small to tell', () => {

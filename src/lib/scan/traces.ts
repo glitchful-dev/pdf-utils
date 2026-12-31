@@ -312,8 +312,16 @@ function meets(path: Int16Array, score: Float32Array, spots: number, deep: numbe
     });
     return (p * b * c) / ((a - b) * (a - c)) + (q * a * c) / ((b - a) * (b - c)) + (r * a * b) / ((c - a) * (c - b));
   };
+  /** How far along the side the path is only on its way from the corner at this end to the edge that it follows. */
+  const landed = (end: number) => {
+    const at = (k: number) => path[Math.abs(end - k)];
+    let far = 0;
+    for (let k = 0; k < bins * 0.2; k++) if (Math.abs(at(k + 3) - at(k)) > 9) far = k + 3;
+    return far;
+  };
   const led = [0, bins - 1].filter((end) => {
-    const close = seen.filter(([b]) => Math.abs(b - end) < bins * 0.3);
+    const from = landed(end);
+    const close = seen.filter(([b]) => Math.abs(b - end) < bins * 0.3 && Math.abs(b - end) >= from);
     return close.length < 6 || Math.abs(through(close, end)) < PAST; // With less it is folded over, or under a finger.
   }).length;
   if (!led) return false;
@@ -380,7 +388,7 @@ export function inkOf({ width, height, margin, rgb }: Copy): Float32Array {
   for (let p = 0; p < paper.length; p++) {
     const [left, top] = [(p % columns) * cell, Math.floor(p / columns) * cell];
     for (let y = top; y < Math.min(height, top + cell); y += 2) for (let x = left; x < Math.min(width, left + cell); x += 2) tally.add(light[y * width + x]);
-    paper[p] = tally.take(0.85) || 255;
+    paper[p] = Math.max(1, tally.take(0.85)); // No number where there is no photo, and so no ink next to that.
   }
   // Pictures have lines of their own. Where a whole cell is far darker than the paper around, there is one.
   const picture = paper.map((v, p) => {

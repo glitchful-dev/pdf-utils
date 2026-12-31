@@ -7,6 +7,7 @@ const quad: Quad = [{ x: 0.1, y: 0.1 }, { x: 0.9, y: 0.1 }, { x: 0.9, y: 0.9 }, 
 const bytes = (n: number) => new Uint8Array(n).buffer as ArrayBuffer;
 const text = (word: string) => ({ width: 100, lines: [{ words: [{ text: word, x0: 0, x1: 9 }], baseline: [{ x: 0, y: 9 }, { x: 9, y: 9 }] as [never, never], height: 9 }] });
 const picture = () => new Blob(['x']);
+const bend = { columns: 2, rows: 2, right: new Float32Array(4), down: new Float32Array(4), wider: 1 };
 
 function setup(over: Partial<Helpers> = {}) {
   const built: { pages: BuildPage[]; title: string }[] = [];
@@ -18,6 +19,7 @@ function setup(over: Partial<Helpers> = {}) {
       sheet: { kind: 'jpeg' as const, bytes: bytes(5), width: 100, height: 141 },
       thumb: bytes(1),
       legible: legible ? bytes(2) : undefined,
+      bend: _finish.bend === undefined ? bend : _finish.bend,
     })),
     read: vi.fn(async () => ({ text: text('word'), turns: 0 })),
     build: vi.fn(async (pages, { title }) => {
@@ -89,7 +91,32 @@ describe('a scan', () => {
     session.rotate(id);
     await settled();
     expect(helpers.read).toHaveBeenCalledTimes(2);
-    expect(helpers.finish).toHaveBeenLastCalledWith(id, expect.anything(), { quad, turns: 1, look: 'gray' }, true);
+    expect(helpers.finish).toHaveBeenLastCalledWith(id, expect.anything(), { quad, turns: 1, look: 'gray', set: false, bend }, true);
+  });
+
+  it('looks for a bend once for each set of corners, and leaves it in when asked to', async () => {
+    const { session, helpers, settled } = setup();
+    const id = session.add(picture());
+    await settled();
+    const last = () => vi.mocked(helpers.finish).mock.lastCall![2];
+    expect(last()).toMatchObject({ set: false, bend: undefined });
+    session.setLook('bw');
+    await settled();
+    expect(last().bend).toBe(bend);
+    session.setCurved(id, true);
+    await settled();
+    expect(last().bend).toBeNull();
+    expect(helpers.read).toHaveBeenCalledTimes(2); // The words are elsewhere now.
+    session.setCurved(id, false);
+    await settled();
+    expect(last().bend).toBe(bend);
+    const own = quad.map((p) => ({ x: p.x * 0.9, y: p.y })) as Quad;
+    session.setCorners(id, own);
+    await settled();
+    expect(last()).toMatchObject({ set: true, bend: undefined });
+    session.setCorners(id, FULL, FULL); // Found again, and left there.
+    await settled();
+    expect(last()).toMatchObject({ set: false, bend: undefined });
   });
 
   it('turns a sideways page upright by its text, once, and never against the person', async () => {

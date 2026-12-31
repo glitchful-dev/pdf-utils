@@ -1,5 +1,5 @@
 import type { Raster } from './flatten';
-import { apply, cross, distance, dot, farthest, flatSize, FULL, PHONE_LENS, squareTo, toPixels, type Direction, type Quad, type Size } from './geometry';
+import { apply, cross, distance, dot, farthest, flatSize, FULL, PHONE_LENS, squareTo, toPixels, type Direction, type Point, type Quad, type Size } from './geometry';
 import { smaller } from './hidden';
 import { clamp, flip, settle, valueAt, type Cloth, type Wish } from './net';
 import { BIN, layOut, traceSide, type Copy, type Shifts, type Slope, type Trace } from './traces';
@@ -36,8 +36,11 @@ const lying: Cloth = { ...upright, columns: ROWS, rows: COLUMNS };
 /** Paper that can't bend. */
 const STIFF = { loose: [0.02, 0.02] as [number, number], pull: 500 };
 
-/** Finds out how the page bends. Null when it is flat, or when straightening it wouldn't help. `corners` are in pixels. */
-export function bendOf(picture: Raster, corners: Quad): Bend | null {
+/**
+ * Finds out how the page bends. Null when it is flat, or when straightening it wouldn't help. `corners` are in pixels, and
+ * `set` says that a person put them where they are: that may be inside of the paper, and it is where the page ends.
+ */
+export function bendOf(picture: Raster, corners: Quad, set = false): Bend | null {
   const { width, height } = flatSize(corners, picture, LOOK);
   if (!(Math.min(width, height) >= SMALL)) return null;
   // Someone who takes the whole photo for the page wants it as it is.
@@ -54,15 +57,24 @@ export function bendOf(picture: Raster, corners: Quad): Bend | null {
 
   const nothing: Field = { right: new Float64Array(COLUMNS * ROWS), down: new Float64Array(COLUMNS * ROWS) };
   const fit = ({ sides, lines, posts }: View, { right, down }: Field, stiff = false): Field => ({
-    down: settle([...ends(sides, width, down, upright), ...levels(lines, width, height, down, upright)], stiff ? { ...upright, ...STIFF } : upright, 4).net,
-    right: settle([...ends([sides[3], sides[2], sides[1], sides[0]], height, right, lying), ...levels(posts, height, width, right, lying)], stiff ? { ...lying, ...STIFF } : lying, 4).net,
+    down: settle([...ends(sides, width, down, upright, set), ...levels(lines, width, height, down, upright)], stiff ? { ...upright, ...STIFF } : upright, 4).net,
+    right: settle([...ends([sides[3], sides[2], sides[1], sides[0]], height, right, lying, set), ...levels(posts, height, width, right, lying)], stiff ? { ...lying, ...STIFF } : lying, 4).net,
   });
-  const first = look(null, 0);
+  const whole = look(null, 0);
+  // Paper whose edges all run straight is flat, however its lines were written. Only its corners may be a little off.
+  if (whole.sides.every(runsStraight)) {
+    const moved = plane(fit({ ...whole, lines: [], posts: [] }, nothing, true), width, height);
+    return set || apart(moved, nothing) < SEEN ? null : toBend(moved, width, height);
+  }
+  // An edge that doesn't join the corners that someone set is another one than what they meant.
+  const meant = whole.sides.map((side) => !set || joins(side, 0.02 * Math.max(width, height)));
+  const only = (seen: View): View => ({ ...seen, sides: seen.sides.map((side, i) => (meant[i] ? side : unseen(side))) });
+  const first = only(whole);
   let [home, field, last] = [nothing, nothing, first];
   let level = first;
   // The page may well be flat, and only its corners aren't where they should be.
   const tilted = plane(fit(first, nothing, true), width, height);
-  if (apart(tilted, nothing) >= SEEN && leanWith(first, tilted, width, height) < first.lean * 0.8) {
+  if (!set && apart(tilted, nothing) >= SEEN && leanWith(first, tilted, width, height) < first.lean * 0.8) {
     const seen = look(tilted, 1);
     if (seen.lean < first.lean / 2 && seen.lean < first.lean - 0.006 && gained(first, seen).edges > -0.03) {
       home = field = tilted;
@@ -74,18 +86,23 @@ export function bendOf(picture: Raster, corners: Quad): Bend | null {
     field = fit(last, before);
     if (apart(field, nothing) < SEEN) return null;
     if (round > 1 && apart(field, before) < SEEN / 1.5) break;
-    last = look(field, round);
+    last = only(look(field, round));
   }
   const flat = home !== nothing && gained(level, last).edges < 0.04 && level.lean - last.lean < 0.003;
   if (flat) [field, last] = [home, level];
   // Sides without an edge, as where the photo ends, have no say in it.
   const { gains, edges } = gained(first, last);
   const print = first.lean - last.lean;
+  // All sides together may be faint, and still show that they lay better before.
+  if (first.sides.reduce((sum, side, i) => sum + side.straight - last.sides[i].straight, 0) > 0.25) return null;
   // With no edge at all it may be a flat page anywhere in the photo, unless this makes its lines all but level.
   if (gains.every((gain) => gain === null) && last.lean > first.lean / 3) return null;
   // Paper whose edges are all straight is flat, and lines that aren't level on it were written that way.
   if (first.sides.every((side) => side.straight > 0.5) && edges < 0.03) return null;
   if (!((edges > 0.04 && print > -0.002) || (print > 0.002 && edges > -0.06) || print > 0.02)) return null;
+  // Lines that don't become level are none of writing but of a picture. Corners that someone set aren't left for less.
+  if (edges < 0.04 && last.lean > Math.min(0.02, first.lean * 0.4)) return null;
+  if (set && last.lean > first.lean / 2) return null;
   if (flat) return toBend(field, width, height);
   // How paper bends shows only next to how it would lie if it was flat.
   const tilt = plane(field, width, height);
@@ -135,18 +152,41 @@ function view(copy: Copy, round: number): View {
   return { sides, ...writingOn(copy) };
 }
 
+/** Whether the edge along a side starts and ends within so many pixels of its corners. */
+function joins({ off, sure }: Trace, by: number): boolean {
+  const some = Math.ceil(off.length * 0.12);
+  const ends = [off.map((_, b) => b).slice(0, some), off.map((_, b) => b).slice(-some)];
+  return ends.every((bins) => {
+    const far = Array.from(bins.filter((b) => sure[b] >= 0.4), (b) => Math.abs(off[b])).sort((a, b) => a - b);
+    return far.length > 0 && far[far.length >> 1] < by;
+  });
+}
+
+/** A side with no edge to go by. */
+const unseen = ({ off }: Trace): Trace => ({ off: off.map(() => 0), sure: off.map(() => 0), straight: 0 });
+
+/** Whether the edge along a side can be seen nearly everywhere and is a straight line, though maybe not the one between the corners. */
+function runsStraight({ off, sure }: Trace): boolean {
+  const seen = Array.from(off, (y, x) => ({ x, y })).filter(({ x }) => sure[x] >= 0.4);
+  if (seen.length < off.length * 0.7) return false;
+  const middle = (of: (p: Point) => number) => seen.reduce((sum, p) => sum + of(p), 0) / seen.length;
+  const [x, y] = [middle((p) => p.x), middle((p) => p.y)];
+  const slope = middle((p) => (p.x - x) * (p.y - y)) / middle((p) => (p.x - x) ** 2);
+  return seen.filter((p) => Math.abs(p.y - y - slope * (p.x - x)) < 1.5).length >= seen.length * 0.95;
+}
+
 /**
  * The page's outer edges are where the paper ends. Its corners stay, as they were found with more care than anything
  * here, and so does an edge that can't be seen, unless the lines say otherwise.
  */
-function ends([before, right, after, left]: Trace[], length: number, now: Float64Array, { columns, rows }: Cloth): Wish[] {
+function ends([before, right, after, left]: Trace[], length: number, now: Float64Array, { columns, rows }: Cloth, set: boolean): Wish[] {
   const wishes: Wish[] = [];
   for (const [{ off, sure }, y] of [[before, 0], [after, 1]] as const) {
     for (const x of [0, 1]) {
       // A corner that no edge leads to may be anywhere near, as where another sheet or a pen lies on it.
       const [side, other] = [y ? after : before, x ? right : left];
       const led = Math.min(leads(side, x), leads(other, y)) > 0.35;
-      wishes.push({ x: [x], y: [y], times: [1], value: 0, give: led ? 3 : 8, firm: led });
+      wishes.push({ x: [x], y: [y], times: [1], value: 0, give: set ? 0.3 : led ? 3 : 8, firm: set || led });
     }
     off.forEach((far, b) => {
       const x = ((b + 0.5) * BIN) / length;
@@ -259,6 +299,18 @@ const toBend = ({ right, down }: Field, width: number, height: number, wider = 1
   down: Float32Array.from(down, (v) => v / height),
   wider: wider > 0.6 && wider < 1.7 ? wider : 1,
 });
+
+/** The same bend after the page was turned to the right this many times. */
+export function turnedBend(bend: Bend, turns: number): Bend {
+  let { columns, rows, right, down, wider } = bend;
+  for (let turn = 0; turn < ((turns % 4) + 4) % 4; turn++) {
+    // What was the left side is the upper one now, seen from its lower end.
+    const from = (net: Float32Array, sign: number) => net.map((_, p) => sign * net[(rows - 1 - (p % rows)) * columns + Math.floor(p / rows)]);
+    [right, down] = [from(down, -1), from(right, 1)];
+    [columns, rows, wider] = [rows, columns, 1 / wider];
+  }
+  return { columns, rows, right, down, wider };
+}
 
 /** Shares of the four points around the place `t` of the way from the second to the third, for a smooth curve through all. */
 const curve = (t: number) => [((2 - t) * t - 1) * t * 0.5, ((3 * t - 5) * t * t + 2) * 0.5, ((4 - 3 * t) * t + 1) * t * 0.5, (t - 1) * t * t * 0.5];

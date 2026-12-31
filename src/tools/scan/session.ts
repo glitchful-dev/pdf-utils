@@ -1,5 +1,6 @@
+import type { Bend } from '../../lib/scan/bend';
 import type { Look } from '../../lib/scan/clean';
-import { FULL, type Quad } from '../../lib/scan/geometry';
+import { farthest, FULL, type Quad } from '../../lib/scan/geometry';
 import type { Paper } from '../../lib/scan/pdf';
 import type { Finish, Finished, Photo, Sheet } from '../../lib/scan/sheet';
 import type { PageText } from '../../lib/scan/text';
@@ -18,6 +19,10 @@ export type Page = {
   /** Turned by hand, so recognising text must not turn it again. */
   settled: boolean;
   look: Look;
+  /** How the paper bends with these corners, null for not at all. */
+  bend?: { key: string; is: Bend | null };
+  /** Left as curved as it is, because someone wants it so. */
+  curved?: boolean;
   sheet?: SheetNote;
   text?: PageText & { key: string };
   /** Address of the small picture, for as long as the page is open. */
@@ -68,8 +73,11 @@ export type Helpers = {
 
 type Notes = { version: 1; pages: Page[]; name: string; look: Look; paper: Paper };
 
-const shape = (page: Page) => JSON.stringify([page.quad, page.turns]);
-const wanted = (page: Page) => JSON.stringify([page.quad, page.turns, page.look]);
+/** Counts up when the same corners give another page than before, so that pages of an unfinished scan are made afresh. */
+const LAID = 2;
+const place = (page: Page) => JSON.stringify([LAID, page.quad]);
+const shape = (page: Page) => JSON.stringify([LAID, page.quad, page.turns, !!page.curved]);
+const wanted = (page: Page) => JSON.stringify([LAID, page.quad, page.turns, !!page.curved, page.look]);
 
 /** Whether the finished page shows the latest corners, turn and look. */
 export const isCurrent = (page: Page) => page.sheet?.key === wanted(page);
@@ -220,8 +228,15 @@ export class Session {
     this.rebuild();
   }
 
-  setCorners(id: string, quad: Quad) {
-    this.change(id, { quad, failed: undefined });
+  /** Moves the corners. `found` are the ones that were found last, if they were looked for again. */
+  setCorners(id: string, quad: Quad, found?: Quad) {
+    this.change(id, { quad, failed: undefined, ...(found && { found }) });
+    this.work(id);
+  }
+
+  /** Leaves a page as curved as it was photographed, or straightens it after all. */
+  setCurved(id: string, curved: boolean) {
+    this.change(id, { curved });
     this.work(id);
   }
 
@@ -399,17 +414,19 @@ export class Session {
   private async finish(id: string, photo: Photo) {
     const page = this.page(id);
     if (!page) return;
-    const { quad, turns, look } = page;
+    const { quad, found, turns, look, curved } = page;
     const key = wanted(page);
     const legible = page.text?.key !== shape(page);
-    const { sheet, thumb, legible: picture } = await this.helpers.finish(id, photo, { quad, turns, look }, legible);
+    const set = !found || farthest(quad, found) > 1e-6;
+    const known = curved ? null : page.bend?.key === place(page) ? page.bend.is : undefined;
+    const { sheet, thumb, legible: picture, bend } = await this.helpers.finish(id, photo, { quad, turns, look, set, bend: known }, legible);
     const now = this.page(id);
     if (!now || wanted(now) !== key) return; // Changed again meanwhile; that change has its own turn in the queue.
     const { bytes, ...note } = sheet;
     await this.keep(`${id}/sheet`, bytes);
     await this.keep(`${id}/thumb`, thumb);
     if (now.thumb) URL.revokeObjectURL(now.thumb);
-    this.change(id, { sheet: { ...note, key, size: bytes.byteLength }, thumb: this.address(thumb), failed: undefined });
+    this.change(id, { sheet: { ...note, key, size: bytes.byteLength }, thumb: this.address(thumb), failed: undefined, ...(!curved && { bend: { key: place(page), is: bend } }) });
     this.rebuild();
     if (picture) void this.readText(id, shape(page), picture);
   }
