@@ -32,11 +32,11 @@ export function inset(quad: Quad, share: number): Quad {
 }
 
 /** Positive when the corners run clockwise on screen. */
-export function area(quad: Quad): number {
+export function area(shape: Point[]): number {
   let sum = 0;
-  for (let i = 0; i < 4; i++) {
-    const a = quad[i];
-    const b = quad[(i + 1) % 4];
+  for (let i = 0; i < shape.length; i++) {
+    const a = shape[i];
+    const b = shape[(i + 1) % shape.length];
     sum += a.x * b.y - b.x * a.y;
   }
   return sum / 2;
@@ -86,19 +86,24 @@ export function placeIn([a, b, c, d, e, f, g, h, i]: Matrix, { x, y }: Point): P
   return { x: ((e * i - f * h) * x + (c * h - b * i) * y + (b * f - c * e)) / w, y: ((f * g - d * i) * x + (a * i - c * g) * y + (c * d - a * f)) / w };
 }
 
-/** Cuts off what lies outside of the picture, in the directions of the page, so that all of it that can be seen stays in. */
-export function trim(page: Quad, { width, height }: Size): Quad {
-  // The part of the page inside the picture, one border after the other.
-  const seen = [(p: Point) => p.x, (p: Point) => p.y, (p: Point) => width - p.x, (p: Point) => height - p.y].reduce<Point[]>(
-    (shape, inside) =>
-      shape.flatMap((p, i) => {
-        const q = shape[(i + 1) % shape.length];
+/** The part of a shape without dents that lies inside of all of these borders, each given by how far inside of it a point is. */
+const within = (shape: Point[], borders: ((p: Point) => number)[]) =>
+  borders.reduce(
+    (rest, inside) =>
+      rest.flatMap((p, i) => {
+        const q = rest[(i + 1) % rest.length];
         const [a, b] = [inside(p), inside(q)];
         const crossing = a >= 0 !== b >= 0 ? [{ x: p.x + ((q.x - p.x) * a) / (a - b), y: p.y + ((q.y - p.y) * a) / (a - b) }] : [];
         return a >= 0 ? [p, ...crossing] : crossing;
       }),
-    page,
+    shape,
   );
+
+const bordersOf = ({ width, height }: Size) => [(p: Point) => p.x, (p: Point) => p.y, (p: Point) => width - p.x, (p: Point) => height - p.y];
+
+/** Cuts off what lies outside of the picture, in the directions of the page, so that all of it that can be seen stays in. */
+export function trim(page: Quad, picture: Size): Quad {
+  const seen = within(page, bordersOf(picture));
   if (seen.length < 3) return page;
   const m = squareTo(page);
   const places = seen.map((p) => placeIn(m, p));
@@ -106,6 +111,13 @@ export function trim(page: Quad, { width, height }: Size): Quad {
   const [left, right, top, bottom] = [Math.max(0, Math.min(...xs)), Math.min(1, Math.max(...xs)), Math.max(0, Math.min(...ys)), Math.min(1, Math.max(...ys))];
   const cut = [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }].map((p) => apply(m, p)) as Quad;
   return isConvex(cut) ? cut : page;
+}
+
+/** How much of what can be seen of one page lies on the other, and how much of what can be seen of both lies on both. */
+export function overlap(page: Quad, other: Quad, picture: Size): { ofPage: number; ofBoth: number } {
+  const [seen, rest] = [page, other].map((quad) => within(quad, bordersOf(picture)));
+  const both = area(within(seen, other.map((a, i) => (p: Point) => turn(a, other[(i + 1) % 4], p))));
+  return { ofPage: both / area(seen), ofBoth: both / (area(seen) + area(rest) - both) };
 }
 
 /** Focal length of a phone's main camera, as a share of the picture's long side. */
@@ -158,10 +170,13 @@ export function snapRatio(ratio: number): number {
   return ratio <= 1 ? near.ratio : 1 / near.ratio;
 }
 
-/** Pixel size for the flattened page: as sharp as the picture allows, up to `longest` on the long side. */
-export function flatSize(corners: Quad, picture: Size, longest: number): Size {
+/**
+ * Pixel size for the flattened page: as sharp as the picture allows, up to `longest` on the long side. `wider` is how
+ * much wider for its height the page is than its corners make it look.
+ */
+export function flatSize(corners: Quad, picture: Size, longest: number, wider = 1): Size {
   const [tl, tr, br, bl] = corners;
-  const ratio = snapRatio(pageRatio(corners, picture));
+  const ratio = snapRatio(pageRatio(corners, picture) * wider);
   let width = Math.max(distance(tl, tr), distance(bl, br));
   let height = Math.max(distance(tl, bl), distance(tr, br));
   if (width / height > ratio) height = width / ratio;

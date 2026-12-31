@@ -33,18 +33,22 @@ const FAR = 0.6; // The part of a side that counts as away from the corner.
 
 /** Makes a picture a whole number of times smaller. */
 export function smaller({ data, width, height }: Raster, times: number): Raster {
-  if (times <= 1) return { data, width, height };
-  const w = Math.floor(width / times);
-  const h = Math.floor(height / times);
+  if (times < 2) return { data, width, height };
+  const [w, h] = [Math.floor(width / times), Math.floor(height / times)];
   const out = new Uint8ClampedArray(w * h * 4).fill(255);
+  const sums = new Uint32Array(w * 3);
   for (let y = 0, at = 0; y < h; y++) {
-    for (let x = 0; x < w; x++, at += 4) {
-      for (let c = 0; c < 3; c++) {
-        let sum = 0;
-        for (let v = 0; v < times; v++) for (let u = 0; u < times; u++) sum += data[((y * times + v) * width + x * times + u) * 4 + c];
-        out[at + c] = sum / (times * times);
+    sums.fill(0);
+    for (let row = y * times; row < (y + 1) * times; row++) {
+      for (let x = 0, p = row * width * 4; x < w * 3; x += 3) {
+        for (let i = 0; i < times; i++, p += 4) {
+          sums[x] += data[p];
+          sums[x + 1] += data[p + 1];
+          sums[x + 2] += data[p + 2];
+        }
       }
     }
+    for (let x = 0; x < w * 3; x += 3, at += 4) for (let c = 0; c < 3; c++) out[at + c] = sums[x + c] / (times * times);
   }
   return { data: out, width: w, height: h };
 }

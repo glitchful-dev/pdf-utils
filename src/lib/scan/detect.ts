@@ -1,8 +1,9 @@
 import { goOn } from './beyond';
 import type { Raster } from './flatten';
-import { area, distance, farthest, isConvex, toFractions, trim, type Quad, type Size } from './geometry';
+import { area, distance, farthest, isConvex, overlap, toFractions, trim, type Quad, type Size } from './geometry';
 import { movesFor, trust } from './hidden';
 import { refine } from './refine';
+import { writingOf } from './writing';
 
 /** Side of the square picture the model looks at. */
 export const LOOKS_AT = 224;
@@ -160,8 +161,9 @@ type Outline = {
   steady: number;
   /** How far the last looks are apart. */
   spread: number;
-  /** How much of the outline lies on real edges. */
+  /** How much of the outline lies on real edges, in all and for each side. */
   support: number;
+  sides: number[];
 };
 
 /**
@@ -186,8 +188,7 @@ async function outline(picture: Raster, model: Model, far: Eye, near: Eye, quick
   if (steady < Infinity) quad = closer.quad;
 
   const again = await lookAgain(picture, quad, model, near, quick);
-  const { quad: exact, support } = refine(picture, again.quad);
-  return { quad: exact, steady, spread: again.spread, support };
+  return { ...refine(picture, again.quad), steady, spread: again.spread };
 }
 
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
@@ -217,19 +218,39 @@ const outside = (quad: Quad, { width, height }: Size, by: number) => {
   return quad.some((p) => Math.max(-p.x, -p.y, p.x - width, p.y - height) > least);
 };
 
-/** The outline of a page that runs out of the photo, with corners outside of it. Null if it doesn't. */
-async function cutOff(picture: Raster, model: Model, quick: boolean): Promise<Quad | null> {
+/**
+ * The outline of a page that runs out of the photo, with corners outside of it, given what was found of the page so far.
+ * Null if it doesn't.
+ */
+async function cutOff(picture: Raster, page: Outline, model: Model, quick: boolean): Promise<Quad | null> {
+  // A page with an edge to be seen on all sides lies in the photo, also when it nearly fills it.
+  if (!outside(page.quad, picture, -0.1) || Math.min(...page.sides) > 0.75) return null;
   const { width, height } = picture;
   const room = 0.12 * Math.max(width, height);
   const first = await lookAt(picture, { x: -room, y: -room, width: width + 2 * room, height: height + 2 * room }, model, 'beyond');
-  if (first.score < 0.5 || !plausible(first.quad)) return null;
+  if (first.score < 0.5 || !plausible(first.quad) || !outside(first.quad, picture, 0.02)) return null;
+  first.quad = inOrderOf(page.quad, first.quad);
   const closer = await lookCloser(picture, first.quad, model, 'beyond');
   if (closer.score < 0.5) return null;
   const follow = async (quad: Quad) => refine(picture, (await lookAgain(picture, quad, model, 'beyond', quick)).quad).quad;
   const seen = await follow(fits(closer, first.quad) ? closer.quad : first.quad);
-  if (!outside(seen, picture, 0.015)) return null;
-  const further = goOn(picture, seen);
-  return quick ? further : goOn(picture, await follow(further));
+  if (!outside(seen, picture, 0.02)) return null;
+  let whole = goOn(picture, seen, quick);
+  if (!quick) whole = goOn(picture, await follow(whole));
+
+  // It has to be the same page, and can't leave the photo across a side that has a clear edge in it.
+  const { ofPage, ofBoth } = overlap(page.quad, whole, picture);
+  if (!(ofPage > 0.85 && ofBoth > 0.5)) return null;
+  const left = whole.map((a, i) => {
+    const b = whole[(i + 1) % 4];
+    const [x, y] = [(a.x + b.x) / 2, (a.y + b.y) / 2];
+    return x < 0 || y < 0 || x > width || y > height;
+  });
+  if (left.some((is, i) => is && page.sides[i] > 0.9)) return null;
+  const cut = trim(whole, picture);
+  if (quick) return cut;
+  const [before, after] = [page.quad, cut].map((quad) => writingOf(picture, quad)?.lean);
+  return before && after && after > before + 0.02 ? null : cut; // Its lines should be as level as before.
 }
 
 /*
@@ -253,10 +274,8 @@ export async function findPage(picture: Raster, model: Model, quick = false, las
     if (other && (!page || (other.support > page.support && other.spread < page.spread - 0.005))) page = other;
   }
   if (!page) return null;
-  if (outside(page.quad, picture, -0.04)) {
-    const whole = await cutOff(picture, model, quick).catch(() => null);
-    if (whole) return { quad: toFractions(trim(whole, picture), picture), sure: false, cut: true };
-  }
+  const cut = await cutOff(picture, page, model, quick).catch(() => null);
+  if (cut) return { quad: toFractions(cut, picture), sure: false, cut: true };
   const { quad, steady, spread, support, corner } = await uncover(picture, page, model, last?.moved?.corner);
   const found: Found = { quad: toFractions(quad, picture), sure: steady < 0.05 && spread < 0.01 && support > 0.5 };
   if (corner !== undefined) found.moved = { corner, before: toFractions(page.quad, picture) };

@@ -1,12 +1,13 @@
 import type { Raster } from './flatten';
-import { area, cross, distance, dot, isConvex, PHONE_LENS, type Direction, type Point, type Quad } from './geometry';
+import { area, cross, distance, dot, isConvex, PHONE_LENS, trim, type Direction, type Point, type Quad } from './geometry';
 import { smaller } from './hidden';
 import { findSide } from './refine';
+import { level } from './writing';
 
 /*
  * A page may run out of the photo. What can be seen of it still tells how it goes on: the sides that leave the photo can
  * be followed up to its border, and how they converge tells how the page lies in front of the camera. That gives the
- * direction of a side that can't be seen at all.
+ * direction of a side that can't be seen at all, and so do the lines of writing on it.
  */
 
 const CUTS = 64;
@@ -102,14 +103,17 @@ const unit = (a: Direction): Direction => {
 
 /**
  * Which way the page's top and left side point, in front of the camera. Each side of the outline tells something about
- * that, a `missing` one little: it is only where the page finder believes it. People hold a phone over a page rather than
- * beside it, which decides where the sides leave it open.
+ * that, a `missing` one little: it is only where the page finder believes it. So do lines of `writing` across the page and
+ * down it, each given by the plane that it spans with the camera. People hold a phone over a page rather than beside it,
+ * which decides where all of that leaves it open.
  */
-function lyingLike(corners: Direction[], missing: boolean[]): [Direction, Direction] {
+function lyingLike(corners: Direction[], missing: boolean[], writing: { across: Direction[]; down: Direction[] }): [Direction, Direction] {
   const planes = corners.map((corner, i) => unit(cross(corner, corners[(i + 1) % 4])));
   /** By how much each of these is off, as a multiple of what is usual. */
   const offs = ([across, down]: Direction[]) => [
     ...planes.map((plane, i) => dot(plane, i % 2 ? down : across) / DEGREE / (missing[i] ? 5 : 1)),
+    ...writing.across.map((plane) => dot(plane, across) / DEGREE),
+    ...writing.down.map((plane) => dot(plane, down) / DEGREE),
     across[2] / DEGREE / 12,
     down[2] / DEGREE / 12,
   ];
@@ -151,9 +155,9 @@ function lyingLike(corners: Direction[], missing: boolean[]): [Direction, Direct
 
 /**
  * Lets the outline of a page that runs out of the photo go on outside of it. The sides that can be seen are put on the
- * page's edges, and the others farther out than anything in the photo.
+ * page's edges, and the others farther out than anything in the photo. `quick` leaves out reading the direction of lines.
  */
-export function goOn(picture: Raster, outline: Quad): Quad {
+export function goOn(picture: Raster, outline: Quad, quick = false): Quad {
   const { width, height } = picture;
   const size = Math.sqrt(Math.abs(area(outline)));
   const near = size * AT_BORDER;
@@ -183,11 +187,15 @@ export function goOn(picture: Raster, outline: Quad): Quad {
   const lens = PHONE_LENS * Math.max(width, height);
   const seen = (p: Point): Direction => [(p.x - width / 2) / lens, (p.y - height / 2) / lens, 1];
   const planes = lines.map(({ a, b }) => cross(seen(a), seen(b)));
+  const shown = (p: Direction) => ({ x: p[0] * lens + width / 2, y: p[1] * lens + height / 2 });
   const cornersOf = (planes: Direction[]) => planes.map((plane, i) => cross(planes[(i + 3) % 4], plane).map((v, _, all) => v / all[2]) as Direction);
   if (missing.includes(true)) {
     const corners = cornersOf(planes);
     if (!corners.every((corner) => corner.every(Number.isFinite))) return outline;
-    const ways = lyingLike(corners, missing);
+    const guess = corners.map(shown) as Quad;
+    const writing = quick || !isConvex(guess) ? { across: [], down: [] } : level(picture, trim(guess, picture));
+    const plane = ([a, b]: [Point, Point]) => unit(cross(seen(a), seen(b)));
+    const ways = lyingLike(corners, missing, { across: writing.across.map(plane), down: writing.down.map(plane) });
     const borders = [{ x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height }].map(seen);
     missing.forEach((is, i) => {
       if (!is) return;
@@ -198,7 +206,7 @@ export function goOn(picture: Raster, outline: Quad): Quad {
       planes[i] = borders.map((p) => ({ plane: through(p), way: out * dot(own, p) })).reduce((best, next) => (next.way > best.way ? next : best), { plane: own, way: 0 }).plane;
     });
   }
-  const result = cornersOf(planes).map((p) => ({ x: p[0] * lens + width / 2, y: p[1] * lens + height / 2 })) as Quad;
+  const result = cornersOf(planes).map(shown) as Quad;
   const sound = result.every((p) => p.x > -width && p.y > -height && p.x < 2 * width && p.y < 2 * height); // Not NaN either.
   return sound && isConvex(result) ? result : outline;
 }

@@ -6,10 +6,11 @@ import { clean, inkOnly } from '../src/lib/scan/clean';
 import { findPage, LOOKS_AT, type Eye, type Model } from '../src/lib/scan/detect';
 import { flatten, type Raster } from '../src/lib/scan/flatten';
 import { Follower, likeness, printOf, type Sighting } from '../src/lib/scan/follow';
-import { apply, area, farthest, flatSize, FULL, inset, isConvex, ordered, pageRatio, snapRatio, squareTo, toFractions, toPixels, trim, turned, type Quad } from '../src/lib/scan/geometry';
+import { apply, area, farthest, flatSize, FULL, inset, isConvex, ordered, overlap, pageRatio, placeIn, snapRatio, squareTo, toFractions, toPixels, trim, turned, type Quad } from '../src/lib/scan/geometry';
 import { movesFor, trust } from '../src/lib/scan/hidden';
 import { refine } from '../src/lib/scan/refine';
 import { fromHalf } from '../src/lib/scan/weights';
+import { level, writingOf } from '../src/lib/scan/writing';
 
 const A4 = 210 / 297;
 
@@ -163,6 +164,28 @@ describe('a page that goes on outside of the photo', () => {
     expect(farthest(goOn(scene(tilted), tilted), tilted)).toBeLessThan(1);
   });
 
+  it('goes on the way its writing does, however little of its sides can be seen', () => {
+    const page = slid(0.05, -0.45); // Its top can't be seen.
+    const picture = scene(page);
+    const guess = [{ x: page[0].x, y: page[0].y - 40 }, page[1], page[2], page[3]] as Quad;
+    const { across } = level(picture, trim(guess, size));
+    expect(across.length).toBe(2);
+    const m = squareTo(page);
+    for (const [a, b] of across) {
+      const [from, to] = [a, b].map((p) => placeIn(m, p));
+      expect(Math.abs((to.y - from.y) / (to.x - from.x))).toBeLessThan(0.012);
+    }
+    expect(writingOf(picture, trim(page, size))!.lean).toBeLessThan(writingOf(picture, trim(guess, size))!.lean / 2);
+  });
+
+  it('is told from another sheet by how much of the two is the same', () => {
+    const square = toPixels(FULL, size);
+    const left = toPixels([{ x: -0.5, y: 0 }, { x: 0.5, y: 0 }, { x: 0.5, y: 1 }, { x: -0.5, y: 1 }], size);
+    expect(overlap(square, left, size)).toEqual({ ofPage: expect.closeTo(0.5), ofBoth: expect.closeTo(0.5) });
+    expect(overlap(left, square, size)).toEqual({ ofPage: expect.closeTo(1), ofBoth: expect.closeTo(0.5) });
+    expect(overlap(tilted, tilted, size)).toEqual({ ofPage: expect.closeTo(1), ofBoth: expect.closeTo(1) });
+  });
+
   it('gets blank paper there instead of stripes', () => {
     const page = [{ x: 40, y: 200 }, { x: 440, y: 200 }, { x: 440, y: 780 }, { x: 40, y: 780 }] as Quad;
     const flat = flatten(scene(page), page, { width: 400, height: 580 });
@@ -189,6 +212,24 @@ describe('finding a page', () => {
     const found = await findPage(scene(page), model);
     expect(found?.cut).toBe(true);
     expect(farthest(toPixels(found!.quad, size), trim(page, size)) / diagonal(page)).toBeLessThan(0.03);
+  });
+
+  it('takes a page that nearly fills the photo for a whole one, without another look', async () => {
+    const page = [{ x: 12, y: 14 }, { x: 470, y: 10 }, { x: 466, y: 630 }, { x: 9, y: 626 }] as Quad;
+    const asked: Eye[] = [];
+    const found = await findPage(scene(page), (pixels, eye) => (asked.push(eye), model(pixels, eye)));
+    expect(found?.cut).toBeUndefined();
+    expect(farthest(toPixels(found!.quad, size), page) / diagonal(page)).toBeLessThan(0.006);
+    expect(asked).not.toContain('beyond');
+  });
+
+  it('doesn’t follow another sheet out of the photo', async () => {
+    const page = [{ x: 90, y: 150 }, { x: 430, y: 170 }, { x: 440, y: 700 }, { x: 60, y: 690 }] as Quad;
+    const elsewhere = [{ x: 0.12, y: 0.55 }, { x: 0.7, y: 0.55 }, { x: 0.7, y: 0.98 }, { x: 0.12, y: 0.98 }] as Quad;
+    const picture = scene(page);
+    const found = await findPage(picture, (pixels, eye) => (eye === 'beyond' ? Promise.resolve({ corners: elsewhere, score: 0.9 }) : model(pixels, eye)));
+    expect(found).not.toBeNull();
+    expect(found!.cut).toBeUndefined();
   });
 
   it('finds the second page of a stapled set, with the first one turned over across its corner', async () => {
@@ -363,6 +404,7 @@ describe('following a page', () => {
     expect(watch(new Follower(), { quad: null, light: 20 }, 0, 200).hint).toBe('dark');
     expect(watch(new Follower(), { quad: small }, 0, 200).hint).toBe('closer');
     expect(watch(new Follower(), { quad: cut }, 0, 200).hint).toBe('cut');
+    expect(watch(new Follower(), { cut: true }, 0, 3000)).toMatchObject({ hint: 'cut', steady: 0 });
   });
 
   it('keeps the border through a short gap, then lets go', () => {

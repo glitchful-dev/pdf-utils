@@ -1,3 +1,4 @@
+import { follow, type Bend } from './bend';
 import { squareTo, type Quad, type Size } from './geometry';
 
 /** Pixels as a canvas gives them: red, green, blue, alpha. */
@@ -39,15 +40,20 @@ function paperAlong({ data, width, height }: Raster): Uint8ClampedArray[] {
   ];
 }
 
-/** Cuts the page out of the picture and lays it flat. `corners` are in pixels of the picture, and may lie outside of it. */
-export function flatten(picture: Raster, corners: Quad, { width, height }: Size): Raster {
+/**
+ * Cuts the page out of the picture and lays it flat, with the bend taken out of it if there is one. `corners` are in
+ * pixels of the picture, and may lie outside of it.
+ */
+export function flatten(picture: Raster, corners: Quad, { width, height }: Size, bend: Bend | null = null): Raster {
   const { data: from, width: w, height: h } = picture;
   const to = new Uint8ClampedArray(width * height * 4);
   const [a, b, c, d, e, f, g, i] = squareTo(corners);
   const maxX = w - 1.001;
   const maxY = h - 1.001;
-  const beyond = corners.some((p) => p.x < -1 || p.y < -1 || p.x > w + 1 || p.y > h + 1) ? paperAlong(picture) : null;
+  const beyond = bend || corners.some((p) => p.x < -1 || p.y < -1 || p.x > w + 1 || p.y > h + 1) ? paperAlong(picture) : null;
+  const shifts = bend && follow(bend, { width, height });
   for (let y = 0, at = 0; y < height; y++) {
+    const shift = shifts?.(y);
     const v = (y + 0.5) / height;
     // Along a row, all three parts of the projection grow by a fixed step.
     let sx = b * v + c + (a * 0.5) / width;
@@ -57,8 +63,18 @@ export function flatten(picture: Raster, corners: Quad, { width, height }: Size)
     const dy = d / width;
     const dw = g / width;
     for (let x = 0; x < width; x++, at += 4, sx += dx, sy += dy, sw += dw) {
-      let px = sx / sw - 0.5;
-      let py = sy / sw - 0.5;
+      let px: number;
+      let py: number;
+      if (shift) {
+        const right = shift.right[x];
+        const down = shift.down[x];
+        const deep = sw + g * right + i * down;
+        px = (sx + a * right + b * down) / deep - 0.5;
+        py = (sy + d * right + e * down) / deep - 0.5;
+      } else {
+        px = sx / sw - 0.5;
+        py = sy / sw - 0.5;
+      }
       if (beyond) {
         // How far outside it is on each side: left, top, right, bottom.
         const out = Math.max(-px, -py, px - w, py - h);

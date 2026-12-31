@@ -134,9 +134,10 @@ function meet(p: Side, q: Side): Point | null {
 
 /**
  * Moves a roughly right outline onto the page's edges. Sides that can't be made out stay where they were.
- * `reach` is how far off the outline may be, as a share of its size. Returns how much of it lies on an edge.
+ * `reach` is how far off the outline may be, as a share of its size. Returns how much of it lies on an edge, in all and
+ * for each side.
  */
-export function refine(image: Raster, rough: Quad, reach = 0.01): { quad: Quad; support: number } {
+export function refine(image: Raster, rough: Quad, reach = 0.01): { quad: Quad; support: number; sides: number[] } {
   const size = Math.sqrt(Math.abs(area(rough)));
   const sides = rough.map((p, i): Side => {
     const q = rough[(i + 1) % 4];
@@ -144,10 +145,11 @@ export function refine(image: Raster, rough: Quad, reach = 0.01): { quad: Quad; 
     const found = findSide(image, p, q, Math.max(4, size * reach));
     return found && found.support > 0.6 ? found : { point: p, along: { x: (q.x - p.x) / length, y: (q.y - p.y) / length }, support: found?.support ?? 0 };
   });
-  const support = sides.reduce((sum, side) => sum + side.support, 0) / 4;
+  const supports = sides.map((side) => side.support);
+  const support = supports.reduce((sum, one) => sum + one, 0) / 4;
   const corners = rough.map((p, i) => {
     const corner = meet(sides[(i + 3) % 4], sides[i]);
     return corner && distance(corner, p) < size * reach * 2.5 ? corner : p;
   }) as Quad;
-  return isConvex(corners) ? { quad: corners, support } : { quad: rough, support };
+  return { quad: isConvex(corners) ? corners : rough, support, sides: supports };
 }

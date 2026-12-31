@@ -1,4 +1,5 @@
 import { zlibSync } from 'fflate';
+import { bendOf, type Bend } from '../lib/scan/bend';
 import { clean, inkOnly } from '../lib/scan/clean';
 import { findPage, type Found } from '../lib/scan/detect';
 import { flatten, type Raster } from '../lib/scan/flatten';
@@ -40,6 +41,8 @@ const LEGIBLE = 2000;
 
 /** Pixels of the last photo, which is usually the next one asked for too. Two of them would be a lot for a phone. */
 let last: { id: string; raster: Raster } | null = null;
+/** How the last page bends, which is asked for again whenever only its look changes. */
+let lastBend: { of: Raster; at: string; bend: Bend | null } | null = null;
 
 function draw(source: CanvasImageSource, width: number, height: number) {
   const canvas = new OffscreenCanvas(width, height);
@@ -75,7 +78,7 @@ async function shrunk(from: OffscreenCanvas, longest: number, quality: number): 
 
 async function rasterOf(id: string, photo: Photo): Promise<Raster> {
   if (last?.id === id) return last.raster;
-  last = null;
+  last = lastBend = null;
   const bitmap = await createImageBitmap(new Blob([photo.bytes], { type: photo.type }));
   const { canvas, context } = draw(bitmap, photo.width, photo.height);
   bitmap.close();
@@ -127,7 +130,7 @@ const sightIn = async (picture: OffscreenCanvas | ImageBitmap) => {
 const cornersOf = (found: Found | null) => found && inset(found.quad, 0.003);
 
 async function take(id: string, source: ImageBitmap | Blob, spare?: ImageBitmap) {
-  last = null; // Two photos at once would be a lot for a phone.
+  last = lastBend = null; // Two photos at once would be a lot for a phone.
   let bitmap: ImageBitmap;
   try {
     bitmap = source instanceof ImageBitmap ? source : await createImageBitmap(source);
@@ -165,10 +168,24 @@ async function find(id: string, photo: Photo): Promise<Quad | null> {
   return cornersOf(found);
 }
 
+function bendIn(picture: Raster, corners: Quad): Bend | null {
+  const at = JSON.stringify(corners);
+  if (lastBend?.of === picture && lastBend.at === at) return lastBend.bend;
+  let bend: Bend | null = null;
+  try {
+    bend = bendOf(picture, corners);
+  } catch (error) {
+    console.warn('Looking for a bend:', error); // The page is still worth having as it is.
+  }
+  lastBend = { of: picture, at, bend };
+  return bend;
+}
+
 async function finish(id: string, photo: Photo, { quad, turns, look: as }: Finish, legible: boolean): Promise<Finished> {
   const picture = await rasterOf(id, photo);
   const corners = toPixels(turned(quad, turns), photo);
-  const page = flatten(picture, corners, flatSize(corners, photo, SHEET[as]));
+  const bend = bendIn(picture, corners);
+  const page = flatten(picture, corners, flatSize(corners, photo, SHEET[as], bend?.wider), bend);
   const { width, height } = page;
 
   let text: ArrayBuffer | undefined;
